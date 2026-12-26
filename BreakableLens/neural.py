@@ -14,6 +14,7 @@ class Model:
         self.key = self.session.get_inputs()[0].name
         ids = json.loads((job/"job.json").read_text(encoding="utf8"))["ids"]
         self.labels = [categories.get(uid) for uid in ids]
+        self.input = np.empty((640,640,3),np.uint8)
         self.threshold = threshold
         if not any(self.labels):
             raise ValueError("Enable at least one category included in the trained model.")
@@ -23,19 +24,21 @@ class Model:
         scale = min(640/w,640/h)
         tw,th = max(1,round(w*scale)),max(1,round(h*scale))
         left, top = (640-tw)//2, (640-th)//2
-        image = np.full((640,640,3),114,np.uint8)
-        image[top:top+th,left:left+tw] = cv.resize(frame,(tw,th))
+        image = self.input
+        image.fill(114)
+        # Drop alpha after scaling instead of converting the entire screen.
+        small = cv.resize(frame,(tw,th))
+        image[top:top+th,left:left+tw] = cv.cvtColor(small,cv.COLOR_BGRA2BGR)
         tensor = cv.dnn.blobFromImage(image,1/255.,swapRB=True)
         pred = self.session.run(None,{self.key:tensor})[0][0].T
         scores = pred[:,4:]
         if scores.shape[1] != len(self.labels):
             raise ValueError("Model and category list disagree. Select another model.")
-        cls = scores.argmax(axis=1)
         conf = scores.max(axis=1)
         indices = np.flatnonzero(conf >= self.threshold)
         result = []
         for i in indices[np.argsort(conf[indices])[::-1][:1000]]:
-            label = self.labels[cls[i]]
+            label = self.labels[scores[i].argmax()]
             if label is None:
                 continue
             cx,cy,bw,bh = pred[i,:4]

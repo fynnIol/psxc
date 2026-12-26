@@ -1,5 +1,8 @@
 """Local screen matching. No captured pixels leave this worker."""
 import time
+import os
+from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from pathlib import Path
 import cv2 as cv
 import mss
@@ -137,19 +140,103 @@ def opencl_gpu(requested):
 def peaks(scene, tile, threshold, accelerated):
     # Keep the correlation and local-maximum filtering on the same backend.
     scores = cv.matchTemplate(scene, tile, cv.TM_CCOEFF_NORMED)
+    if not accelerated and scores.max() < threshold:
+        return ()
     local = cv.dilate(scores, KERNEL)
     if accelerated:
         maxima = cv.bitwise_and(cv.compare(scores, local, cv.CMP_EQ),
                                 cv.compare(scores, float(threshold), cv.CMP_GE)).get()
     else:
         maxima = (scores >= threshold) & (scores == local)
-    ys,xs = np.nonzero(maxima)
-    if not len(xs):
+    points = cv.findNonZero(maxima if accelerated else maxima.view(np.uint8))
+    if points is None:
         return ()
+    xs,ys = points[:,0].T
     if accelerated:
         scores = scores.get()
     values = scores[ys,xs]
     return [(int(xs[k]),int(ys[k]),float(values[k])) for k in np.argsort(values)[-60:]]
+
+
+class Search:
+    """Rotate global searches. Locally re-match detections on intervening frames."""
+    def __init__(self,bank,options,gpu,pool):
+        self.bank = bank
+        self.gpu = gpu
+        self.fast = options["fast"]
+        self.color = options["color"]
+        self.pool = pool
+        self.device_tiles = {}
+        self.last_hits = []
+        self.cursor = 0
+        self.batch = min(8,len(bank)) if self.fast else len(bank)
+
+    def global_hits(self,idx):
+        entry = self.bank[idx]
+        minimum,tile = entry[2:4]
+        cutoff = max(.38,minimum-.18)
+        if self.gpu:
+            try:
+                if idx not in self.device_tiles:
+                    self.device_tiles[idx] = cv.UMat(tile)
+                return peaks(self.device_scene,self.device_tiles[idx],cutoff,True)
+            except (cv.error,RuntimeError,AttributeError,TypeError):
+                self.gpu = opencl_gpu(False)
+                self.device_tiles.clear()
+        return peaks(self.scene,tile,cutoff,False)
+
+    def scan(self,bgr,stopped):
+        self.scene = cv.cvtColor(bgr,cv.COLOR_BGR2GRAY)
+        height,width = self.scene.shape
+        if self.gpu:
+            try:
+                self.device_scene = cv.UMat(self.scene)
+            except (cv.error,RuntimeError):
+                self.gpu = opencl_gpu(False)
+        count = len(self.bank)
+        indices = [(self.cursor+i)%count for i in range(self.batch)]
+        self.cursor = (self.cursor+self.batch)%count
+        found = []
+        owners = {}
+
+        def add(idx,px,py,coarse):
+            name,color,minimum,tile,desc,dx,dy,w,h = self.bank[idx]
+            x,y = px-dx,py-dy
+            if x<0 or y<0 or x+w>width or y+h>height:
+                return
+            score = verify(bgr[y:y+h,x:x+w],desc,coarse,self.color)
+            if score >= minimum:
+                box = (x,y,w,h,score,name,color)
+                owners[box] = idx
+                found.append(box)
+
+        # OpenCL is thread-local. Schedule only CPU correlation on worker threads.
+        if self.fast and not self.gpu:
+            results = self.pool.map(self.global_hits,indices)
+        else:
+            results = map(self.global_hits,indices)
+        for idx,hits in zip(indices,results):
+            if stopped():
+                return []
+            for hit in hits:
+                add(idx,*hit)
+        if self.batch < count:
+            for idx,box in self.last_hits:
+                if idx in indices:
+                    continue
+                x,y,w,h = box[:4]
+                minimum,tile,_,dx,dy = self.bank[idx][2:7]
+                radius = max(8,min(40,max(w,h)//2))
+                x0,y0 = max(0,x+dx-radius),max(0,y+dy-radius)
+                roi = self.scene[y0:y+dy+tile.shape[0]+radius,
+                                 x0:x+dx+tile.shape[1]+radius]
+                response = cv.matchTemplate(roi,tile,cv.TM_CCOEFF_NORMED)
+                _,score,_,(a,b) = cv.minMaxLoc(response)
+                if score >= max(.38,minimum-.18):
+                    add(idx,x0+a,y0+b,score)
+        boxes = suppress(found)
+        self.last_hits = [(owners[box],box) for box in boxes]
+        return boxes
 
 
 class Detector(QThread):
@@ -163,7 +250,7 @@ class Detector(QThread):
         self.options = options
 
     def templates(self, size, ratio):
-        bank = []
+        by_category = {}
         for name, color, path, minimum in self.references:
             if self.isInterruptionRequested():
                 break
@@ -177,6 +264,7 @@ class Detector(QThread):
                 left,top,bw,bh = 0,0,gray.shape[1],gray.shape[0]
             shape = gray[top:top+bh,left:left+bw]
             seen = set()
+            variants = []
             for scale in self.scales:
                 h,w = [round(n*scale*ratio) for n in gray.shape]
                 if w>size[0] or h>size[1] or min(w,h)<8 or (w,h) in seen:
@@ -189,19 +277,24 @@ class Detector(QThread):
                     continue
                 tile = cv.resize(shape, (tw,th), interpolation=cv.INTER_AREA)
                 if tile.std() >= 4:
-                    bank.append((name,color,minimum,tile,desc,dx,dy,w,h))
-        return bank
+                    variants.append((name,color,minimum,tile,desc,dx,dy,w,h))
+            if variants:
+                by_category.setdefault(name,[]).append(variants)
+        # Interleave classes and references before visiting less common scales.
+        refs = [v for group in zip_longest(*by_category.values()) for v in group if v]
+        return [v for group in zip_longest(*refs) for v in group if v]
 
     def run(self):
         try:
-            with mss.mss() as capture:
+            with mss.mss() as capture, ThreadPoolExecutor(max_workers=min(4,max(1,(os.cpu_count() or 2)//2))) as pool:
                 display = next(m for m in capture.monitors[1:] if m["left"] == m["top"] == 0)
                 sw,sh = display["width"],display["height"]
                 l,t,r,b = self.options["margins"]
                 left,top = round(sw*l/100),round(sh*t/100)
                 width,height = sw-left-round(sw*r/100),sh-top-round(sh*b/100)
                 area = dict(left=left,top=top,width=width,height=height)
-                ratio = min(1., 1080/width, 900/height)
+                fast = self.options["fast"]
+                ratio = min(1.,720/width,540/height) if fast else min(1.,1080/width,900/height)
                 size = (round(width*ratio),round(height*ratio))
                 neural = None
                 if "neural" in self.options:
@@ -211,11 +304,18 @@ class Detector(QThread):
                     bank = []
                 else:
                     bank = self.templates(size, ratio)
+                    if fast and not self.isInterruptionRequested():
+                        usable = {(v[0],id(v[4])) for v in bank}
+                        if len(usable)<len(self.references):
+                            ratio = min(1.,1080/width,900/height)
+                            size = (round(width*ratio),round(height*ratio))
+                            bank = self.templates(size,ratio)
                 if self.isInterruptionRequested():
                     return
                 if not bank and neural is None:
                     raise ValueError("No templates fit. Try a larger scan area or different crops.")
                 gpu = opencl_gpu(neural is None and self.options["gpu"])
+                search = None if neural else Search(bank,self.options,gpu,pool)
                 previous = []
                 last = time.monotonic()
                 while not self.isInterruptionRequested():
@@ -224,35 +324,10 @@ class Detector(QThread):
                     if shot.shape[:2] != (height,width):
                         raise RuntimeError("Display changed. Restart scanning.")
                     if neural:
-                        found = neural.detect(cv.cvtColor(shot,cv.COLOR_BGRA2BGR))
+                        boxes = suppress(neural.detect(shot))
                     else:
-                        bgr = cv.cvtColor(cv.resize(shot,size,interpolation=cv.INTER_AREA),cv.COLOR_BGRA2BGR)
-                        scene = cv.cvtColor(bgr,cv.COLOR_BGR2GRAY)
-                        if gpu:
-                            try:
-                                device_scene = cv.UMat(scene)
-                            except (cv.error,RuntimeError):
-                                gpu = opencl_gpu(False)
-                        found = []
-                        for name,color,minimum,tile,desc,dx,dy,w,h in bank:
-                            if self.isInterruptionRequested():
-                                return
-                            cutoff = max(.38,minimum-.18)
-                            if gpu:
-                                try:
-                                    hits = peaks(device_scene,cv.UMat(tile),cutoff,True)
-                                except (cv.error,RuntimeError,AttributeError,TypeError):
-                                    gpu = opencl_gpu(False)
-                            if not gpu:
-                                hits = peaks(scene,tile,cutoff,False)
-                            for px,py,coarse in hits:
-                                x,y = px-dx,py-dy
-                                if x<0 or y<0 or x+w>size[0] or y+h>size[1]:
-                                    continue
-                                score = verify(bgr[y:y+h,x:x+w],desc,coarse,self.options["color"])
-                                if score >= minimum:
-                                    found.append((x,y,w,h,score,name,color))
-                    boxes = suppress(found)
+                        small = cv.resize(shot,size,interpolation=cv.INTER_AREA)
+                        boxes = search.scan(cv.cvtColor(small,cv.COLOR_BGRA2BGR),self.isInterruptionRequested)
                     now = time.monotonic()
                     if self.options["tracking"]:
                         previous = track(previous,boxes,now)
@@ -267,10 +342,12 @@ class Detector(QThread):
                     sx,sy = width/size[0],height/size[1]
                     mapped = [(left+x*sx,top+y*sy,w*sx,h*sy,*rest)
                               for x,y,w,h,*rest in boxes]
-                    backend = "YOLO CPU" if neural else ("OpenCL" if gpu else "CPU")
+                    backend = "YOLO CPU" if neural else ("OpenCL" if search.gpu else "CPU")
+                    if fast and search:
+                        backend += f" {search.batch}/{len(bank)}"
                     fps = 1/max(now-last,.001)
                     last = now
                     self.results.emit(((sw,sh),mapped,backend,fps))
-                    self.msleep(max(1,int(100-(now-started)*1000)))
+                    self.msleep(max(1,int((33 if fast else 100)-(time.monotonic()-started)*1000)))
         except Exception as exc:
             self.failed.emit(str(exc))

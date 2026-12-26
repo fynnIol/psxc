@@ -19,7 +19,11 @@ Standalone Windows x64 companion to Nexus. This build has not been run or tested
 
 Select **General**, **Tech World** or **Fantasy World** before adding images. Each world keeps its own categories, references, enabled switches, minimum match and size setting. START scans only the selected world. Its name appears on the overlay. Stop scanning with F8 before changing worlds.
 
-Your previous library opens under **General**. The first upgrade saves the previous category and settings file as `library-before-worlds.json`. This backup contains metadata only. The two new worlds start with empty reference slots.
+General and Fantasy World use **Coins, Presents, Vaults, Diamonds and Crates**. Tech World also has **Cubes**. Use the same Coins category for individual coins and stacks.
+
+On first opening the updated app, Lens combines matching coin and stack categories in each world, removes duplicate image entries and keeps the coin threshold when both had overrides. Categories outside this list move into the world's `archived` metadata. Lens retains their image files. The original index is backed up as `library-before-category-merge.json`. These are metadata backups, not separate copies of the images.
+
+Earlier AI models can still display both coin classes as Coins. When Studio first updates affected annotations it saves `annotations-before-category-merge.json`, combines coin labels and drops retired labels from the active dataset. Review old scenes for crates and Tech cubes before retraining. Adding a new category does not teach an existing model to recognize it.
 
 To reuse images, select them in the gallery and click **Copy references to…**. Pick a world and a destination category. With no selection, the whole current category is copied. Removing a reference from one world preserves copies used elsewhere.
 
@@ -33,7 +37,7 @@ If the crop is too small, too large or lacks detail, the original PNG is still s
 
 ## Set up a library
 
-1. Choose a category or add a breakable with the name you want on screen. The eight starter categories are editable examples. No reference images are bundled.
+1. Choose a category or add a breakable with the name you want on screen. No reference images are bundled.
 2. Click **Add images** and select one or more cropped PNG, JPEG, BMP or WebP files. Crop to one visible object at the same resolution you play at. Include several angles and distances. Avoid text, pets, HUD and wide borders. Use ordinary screenshots with opaque backgrounds.
 3. Check **Include in scan** for each category to use. The sidebar shows the number of references per category.
 4. Put the game on your primary display in windowed or borderless mode. Click **START**. The manager minimizes and a transparent overlay shows the name and match score for each detection.
@@ -47,6 +51,7 @@ If the crop is too small, too large or lacks detail, the original PNG is still s
 
 Open **Detection settings** for the following per-world controls. These features are initially enabled.
 
+- **Fast scan** targets a 33 ms frame interval instead of 100 ms. Classic searches use a reduced scene up to 720 × 540, with a higher-resolution fallback for tiny references. Each frame searches up to eight reference/size combinations across the region, alternating categories and sizes. Previously found objects get local searches between full searches. CPU searches run in parallel and OpenCL reuses uploaded templates. The overlay shows batch size over total combinations, such as 8/56. This example takes seven frames to cover the bank. FPS reports display updates, not full bank sweeps. Turn Fast scan off to check every template every frame at full scan resolution, especially for small or fast-moving targets. AI mode uses the same model at either setting. Actual speed depends on hardware and library size.
 - **Mask likely background pixels** estimates the floor from colors along the reference border. It excludes connected background pixels during detailed matching. If the estimate leaves too little usable detail, the full crop is used. Turn this off if your objects blend into the floor.
 - **Check foreground colors** compares corresponding pixels in Lab color space, with more tolerance for brightness than hue. Disable it to match across color variants.
 - **Smooth boxes and bridge short gaps** tracks overlapping objects of the same category, smooths positions and scores, and carries a missed match for at most one scan when the last observation was within 400 ms.

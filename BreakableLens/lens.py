@@ -19,19 +19,49 @@ HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
 DB = HOME / "library.json"
 SNIPS = HOME / "Snips"
 COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
-NAMES = ["Coins", "Coin stacks", "Diamonds", "Presents", "Safes", "Vaults", "Chests", "Lucky blocks"]
+NAMES = ["Coins", "Presents", "Cubes", "Vaults", "Diamonds", "Crates"]
 WORLDS = ("General", "Tech World", "Fantasy World")
-DEFAULT_OPTIONS = dict(mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
+DEFAULT_OPTIONS = dict(fast=True, mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
 
 
 def new_world(world):
-    prefix = world.split()[0]
-    names = NAMES if world == "General" else [
-        f"{prefix} coins", f"{prefix} coin stacks", "Diamonds", "Presents",
-        "Safes", "Vaults", "Chests", "Giant chests"
-    ]
+    names = [n for n in NAMES if n != "Cubes" or world == "Tech World"]
     return {"groups": [{"name": name, "enabled": True, "images": []} for name in names],
             "threshold": 82, "scales": True}
+
+
+def category_key(name):
+    key = re.sub(r"[^a-z]", "", name.casefold())
+    key = re.sub(r"^(tech|fantasy|general)(world)?", "", key)
+    return re.sub(r"^coins?stacks?$","coin",key.rstrip("s"))
+
+
+def migrate_categories(saved):
+    if saved.get("categories_v2"):
+        return
+    for world,data in saved["worlds"].items():
+        if world not in WORLDS:
+            continue
+        old = list(data["groups"])
+        groups = new_world(world)["groups"]
+        for g in groups:
+            matches = [v for v in old if category_key(v["name"]) == category_key(g["name"])]
+            if not matches:
+                continue
+            old = [v for v in old if v not in matches]
+            matches.sort(key=lambda v: "stack" in v["name"].casefold())
+            g["images"] = list(dict.fromkeys(path for v in matches for path in v["images"]))
+            g["enabled"] = any(v["enabled"] for v in matches)
+            limits = [v["minimum"] for v in matches if "minimum" in v]
+            if limits:
+                g["minimum"] = limits[0]
+            ids = [v["training_id"] for v in matches if "training_id" in v]
+            if ids:
+                g["training_id"] = ids[0]
+                g["aliases"] = ids[1:]
+        data.setdefault("archived",[]).extend(old)
+        data["groups"] = groups
+    saved["categories_v2"] = True
 
 
 def load_library():
@@ -47,6 +77,11 @@ def load_library():
                 backup.write_bytes(DB.read_bytes())
             worlds["General"] = saved
         saved = {"active": "General", "worlds": worlds}
+    if not saved.get("categories_v2") and DB.exists():
+        before = HOME / "library-before-category-merge.json"
+        if not before.exists():
+            before.write_bytes(DB.read_bytes())
+    migrate_categories(saved)
     return saved
 USER = ctypes.WinDLL("user32", use_last_error=True)
 USER.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint]
@@ -150,6 +185,7 @@ class ScanSettings(QDialog):
         layout.addWidget(label(parent.library["active"]+" detection","heading"))
         self.checks = {}
         for key, title in (
+            ("fast","Fast scan  •  rotate templates and recheck nearby matches"),
             ("mask","Mask likely background pixels"),
             ("color","Check foreground colors"),
             ("tracking","Smooth boxes and bridge short gaps"),
@@ -357,7 +393,8 @@ class Library(QWidget):
         info = f"{n} images enabled in {self.library['active']}"
         if self.ai.isChecked():
             info = "YOLO • CPU" if active_job(self.library["active"]) else "Train a model in Training Studio"
-        self.total.setText(f"{info}    •    {area}")
+        mode = "Fast" if self.data.get("detection",{}).get("fast",True) else "Full"
+        self.total.setText(f"{info}    •    {area}    •    {mode}")
 
     def change_world(self, tab):
         name = tab.text()
@@ -479,7 +516,7 @@ class Library(QWidget):
 
     def cleanup(self):
         used = {path for world in self.library["worlds"].values()
-                for g in world["groups"] for path in g["images"]}
+                for g in world["groups"] + world.get("archived",[]) for path in g["images"]}
         for path in HOME.glob("ref-*.png"):
             if len(path.stem)==68 and path.name not in used:
                 try:
@@ -579,8 +616,9 @@ class Library(QWidget):
             if not job:
                 QMessageBox.information(self,"AI mode","Train a model for this world in Training Studio first.")
                 return
-            categories = {g["training_id"]:(g["name"],COLORS[i%len(COLORS)])
-                          for i,g in enumerate(self.groups) if g["enabled"] and "training_id" in g}
+            categories = {uid:(g["name"],COLORS[i%len(COLORS)])
+                          for i,g in enumerate(self.groups) if g["enabled"] and "training_id" in g
+                          for uid in [g["training_id"],*g.get("aliases",[])]}
             options["neural"] = (job,categories,self.conf.value()/100)
         elif not refs:
             QMessageBox.information(self,"References needed","Add at least one image to an enabled breakable first.")

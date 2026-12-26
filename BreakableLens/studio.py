@@ -187,6 +187,22 @@ class Studio(QDialog):
         (self.root/"images").mkdir(parents=True,exist_ok=True)
         self.index = self.root/"annotations.json"
         self.records = json.loads(self.index.read_text(encoding="utf8")) if self.index.exists() else {}
+        aliases = {uid:g["training_id"] for g in parent.groups for uid in g.get("aliases",[])}
+        retired = {g["training_id"] for g in parent.data.get("archived",[]) if "training_id" in g}
+        changed = False
+        for record in self.records.values():
+            boxes = []
+            for uid,*coords in record["boxes"]:
+                if uid not in retired:
+                    boxes.append([aliases.get(uid,uid),*coords])
+            if boxes != record["boxes"]:
+                record["boxes"] = boxes
+                changed = True
+        if changed:
+            backup = self.root/"annotations-before-category-merge.json"
+            if not backup.exists():
+                shutil.copyfile(self.index,backup)
+            write_json(self.index,self.records)
         self.key = None
         self.process = None
         self.setWindowTitle("Training Studio   /   "+self.world)
