@@ -4,6 +4,12 @@ Standalone Windows x64 companion to Nexus. This build has not been run or tested
 
 ## Training Studio
 
+**Your annotations work with GPU scanning before you train.** Save boxes in Studio, select Done, then press START in the same world with AI mode off. With Fast scan and GPU acceleration on, D3D11 uses the labeled parts of your screenshots as temporary templates alongside your imported references. The overlay shows **Studio N** for the number of usable Studio crops. The gallery remains reserved for manually imported images. You can switch off **Include Training Studio boxes in Classic scans** in Detection settings.
+
+Fast scan selects up to 12 boxes per enabled category, including the last saved example and a range of sizes. Disable Fast scan to consider all boxes using the full search. Duplicate, blank, missing or very small crops may be skipped. Lens uses the original screenshot pixels in memory and leaves your scene files and annotations in place.
+
+**After training**, Lens selects AI mode once for each new completed export, including an existing export on first launch after this upgrade. With GPU acceleration enabled, look for **YOLO DirectML** to confirm that the model uses the GPU provider. You can turn AI mode back off to use Classic. Lens remembers the choice until another model finishes. Edits to your boxes affect Classic on the next scan. Train again to include new labels in the AI model.
+
 1. Select a world. Add any missing categories in the main window, then open **Training Studio**. Each world has an independent dataset and model. Classic reference crops stay separate.
 2. Use **Ctrl+V** or **Add screenshots** for full gameplay scenes. Include different distances, backgrounds and angles. Avoid screenshots containing private chat. The left column switches scenes.
 3. Select a category on the right, then drag a tight rectangle over each visible example. Switch categories to label the other targets. Right-click a box to remove it. **Ctrl+Z** undoes the last edit on the current scene. Labels save automatically. Mark an empty scene **Background only** if it has no targets. Unmarked empty scenes are skipped.

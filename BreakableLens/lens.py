@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QList
     QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
     QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup, QDialog, QSpinBox)
 from vision import Detector, read_image, cv
-from studio import Studio, active_job
+from studio import Studio, active_job, studio_boxes, scan_boxes
 
 HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
 DB = HOME / "library.json"
@@ -21,7 +21,7 @@ SNIPS = HOME / "Snips"
 COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
 NAMES = ["Coins", "Presents", "Cubes", "Vaults", "Diamonds", "Crates"]
 WORLDS = ("General", "Tech World", "Fantasy World")
-DEFAULT_OPTIONS = dict(fast=True, mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
+DEFAULT_OPTIONS = dict(fast=True, studio=True, mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
 
 
 def new_world(world):
@@ -196,6 +196,7 @@ class ScanSettings(QDialog):
         self.checks = {}
         for key, title in (
             ("fast","Fast scan  •  adaptive search and uncapped detection"),
+            ("studio","Include Training Studio boxes in Classic scans"),
             ("mask","Mask likely background pixels"),
             ("color","Check foreground colors"),
             ("tracking","Smooth boxes and bridge short gaps"),
@@ -247,12 +248,15 @@ class Library(QWidget):
         self.library = load_library()
         self.data = self.library["worlds"][self.library["active"]]
         self.groups = self.data["groups"]
+        self.box_index = {}
+        self.box_error = ""
         root = QVBoxLayout(self)
         root.setContentsMargins(26,22,26,22)
         root.setSpacing(16)
         self.status = label("●   IDLE", "pill")
         self.studio = button("Training Studio", self.open_studio, "accent")
         self.ai = QCheckBox("AI mode")
+        self.ai.setToolTip("On: trained YOLO model. Off: reference images and saved Studio boxes.")
         self.conf = QSpinBox()
         self.conf.setRange(1,99)
         self.conf.setSuffix("%")
@@ -353,8 +357,8 @@ class Library(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_stop)
         self.list.currentRowChanged.connect(self.refresh)
-        self.rebuild(0)
         self.restore_mode()
+        self.rebuild(0)
 
     def open_studio(self):
         if self.worker:
@@ -368,9 +372,25 @@ class Library(QWidget):
             QMessageBox.warning(self,"Training Studio",str(exc))
         finally:
             self.paste_key.setEnabled(True)
-            self.mode_changed()
+            self.save()
+            self.restore_mode()
+            self.refresh()
 
     def restore_mode(self):
+        world = self.library["active"]
+        self.box_error = ""
+        try:
+            self.box_index = studio_boxes(world,self.groups)
+        except (OSError,ValueError,TypeError,AttributeError) as exc:
+            self.box_index = {}
+            self.box_error = str(exc)
+        # Select each successful export once. Preserve a later manual switch
+        # back to Classic across launches and world changes.
+        job = active_job(world)
+        if job and self.data.get("selected_export") != job.name:
+            self.data.update(selected_export=job.name,ai_mode=True)
+        elif not job:
+            self.data["ai_mode"] = False
         self.conf.setValue(self.data.get("ai_threshold",35))
         self.ai.setChecked(bool(self.data.get("ai_mode",False)))
         self.mode_changed()
@@ -382,12 +402,18 @@ class Library(QWidget):
             control.setEnabled(not use_ai)
         self.summary()
 
+    def linked_boxes(self,g):
+        prefs = self.data.get("detection",{})
+        if not prefs.get("studio",True):
+            return []
+        return scan_boxes(self.box_index.get(g.get("training_id"),[]),prefs.get("fast",True))
+
     def edit_detection(self):
         dialog = ScanSettings(self,{**DEFAULT_OPTIONS, **self.data.get("detection",{})})
         if dialog.exec() == QDialog.Accepted:
             self.data["detection"] = dialog.options()
             self.save()
-            self.summary()
+            self.refresh()
 
     def set_minimum(self,value):
         if value == 49:
@@ -400,7 +426,11 @@ class Library(QWidget):
         n = sum(len(v["images"]) for v in self.groups if v["enabled"])
         l,t,r,b = self.data.get("detection",{}).get("margins",(0,0,0,0))
         area = f"{100-l-r}% wide × {100-t-b}% high" if l+t+r+b else "Full display"
-        info = f"{n} images enabled in {self.library['active']}"
+        linked = sum(len(self.linked_boxes(g)) for g in self.groups if g["enabled"])
+        info = f"{n} images + {linked} Studio crops"
+        if self.box_error:
+            info = f"{n} images • Studio index unavailable"
+        self.total.setToolTip(self.box_error or "Fast mode selects up to 12 Studio boxes per category. Full mode uses all.")
         if self.ai.isChecked():
             info = "YOLO • ready" if active_job(self.library["active"]) else "Train a model in Training Studio"
         mode = "Fast" if self.data.get("detection",{}).get("fast",True) else "Full"
@@ -457,7 +487,11 @@ class Library(QWidget):
 
     def refresh(self):
         g = self.group
-        self.snip_note.setText("Paste a snip with Ctrl+V to save a PNG and add a reference.")
+        count = len(self.box_index.get(g.get("training_id"),[]))
+        self.snip_note.setText(f"{count} saved Studio boxes  •  Ctrl+V adds a separate reference.")
+        self.empty.setText("Studio boxes linked\n\nManage boxes in Training Studio or paste extra crops here."
+                           if self.linked_boxes(g) else
+                           "Add your first reference\n\nPaste a crop here or draw boxes in Training Studio.")
         self.title.setText(g["name"])
         self.enabled.blockSignals(True)
         self.enabled.setChecked(g["enabled"])
@@ -630,9 +664,14 @@ class Library(QWidget):
                           for i,g in enumerate(self.groups) if g["enabled"] and "training_id" in g
                           for uid in [g["training_id"],*g.get("aliases",[])]}
             options["neural"] = (job,categories,self.conf.value()/100)
-        elif not refs:
-            QMessageBox.information(self,"References needed","Add at least one image to an enabled breakable first.")
-            return
+        else:
+            crops = [(g["name"],COLORS[i%len(COLORS)],box,g.get("minimum",self.slider.value())/100)
+                     for i,g in enumerate(self.groups) if g["enabled"] for box in self.linked_boxes(g)]
+            refs.extend(sorted(crops,key=lambda ref:ref[2][0]))
+            if not refs:
+                QMessageBox.information(self,"References needed", self.box_error or
+                    "Add an image or draw a Studio box for an enabled category in this world.")
+                return
         self.save()
         self.overlay = Overlay(self.library["active"])
         self.overlay.show()

@@ -34,6 +34,36 @@ def active_job(world):
     return None
 
 
+def studio_boxes(world, groups):
+    """Index saved boxes without decoding scenes or modifying the training set."""
+    root = folder(world)
+    index = root/"annotations.json"
+    if not index.exists():
+        return {}
+    records = json.loads(index.read_text(encoding="utf8"))
+    aliases = {uid:g["training_id"] for g in groups if "training_id" in g
+               for uid in [g["training_id"], *g.get("aliases",[])]}
+    result = {}
+    for key, record in records.items():
+        if not re.fullmatch(r"[0-9a-f]{64}",key) or record.get("negative"):
+            continue
+        path = root/"images"/(key+".png")
+        if not path.is_file():
+            continue
+        for uid,x,y,w,h in record.get("boxes",[]):
+            if uid in aliases and 0<=x<1 and 0<=y<1 and 0<w<=1 and 0<h<=1:
+                result.setdefault(aliases[uid],[]).append((path,x,y,w,h))
+    return result
+
+
+def scan_boxes(boxes,fast):
+    # Spread examples over sizes, always including the latest annotation.
+    if not fast or len(boxes)<=12:
+        return boxes
+    ordered = sorted(boxes[:-1],key=lambda box:box[3]*box[4])
+    return [boxes[-1]]+[ordered[round(i*(len(ordered)-1)/10)] for i in range(11)]
+
+
 def write_json(path, obj):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(obj,indent=2),encoding="utf8")
@@ -478,7 +508,7 @@ class Studio(QDialog):
         self.train.setText("Train model")
         if active_job(self.world)==self.job:
             self.progress.setValue(100)
-            self.state.setText("Model ready • Select AI in Lens")
+            self.state.setText("Model ready • AI selected on exit")
         else:
             self.state.setText("Cancelled" if self.cancelled else "Training failed • See log")
 

@@ -278,10 +278,37 @@ class Detector(QThread):
 
     def templates(self, size, ratio):
         by_category = {}
+        source = scene = None
+        self.studio_count = 0
+        self.manual_missing = False
+        seen_crops = set()
         for name, color, path, minimum in self.references:
             if self.isInterruptionRequested():
                 break
-            image = read_image(path)
+            from_studio = isinstance(path,tuple)
+            if from_studio:
+                filename,x,y,width,height = path
+                if filename != source:
+                    source = filename
+                    scene = None
+                    try:
+                        scene = read_image(filename)
+                    except (OSError,ValueError,cv.error):
+                        continue
+                if scene is None:
+                    continue
+                sh,sw = scene.shape[:2]
+                x1,y1 = round(x*sw),round(y*sh)
+                x2,y2 = min(sw,round((x+width)*sw)),min(sh,round((y+height)*sh))
+                if min(x2-x1,y2-y1)<6:
+                    continue
+                image = scene[y1:y2,x1:x2]
+                key = (name,image.shape,hash(image.tobytes()))
+                if key in seen_crops:
+                    continue
+                seen_crops.add(key)
+            else:
+                image = read_image(path)
             mask = foreground(image) if self.options["mask"] else np.ones(image.shape[:2],np.uint8)
             gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
             desc = descriptor(image, mask)
@@ -307,6 +334,10 @@ class Detector(QThread):
                     variants.append((name,color,minimum,tile,desc,dx,dy,w,h))
             if variants:
                 by_category.setdefault(name,[]).append(variants)
+                if from_studio:
+                    self.studio_count += 1
+            elif not from_studio:
+                self.manual_missing = True
         # Interleave classes and references before visiting less common scales.
         refs = [v for group in zip_longest(*by_category.values()) for v in group if v]
         return [v for group in zip_longest(*refs) for v in group if v]
@@ -333,12 +364,10 @@ class Detector(QThread):
                     bank = []
                 else:
                     bank = self.templates(size, ratio)
-                    if fast and not self.isInterruptionRequested():
-                        usable = {(v[0],id(v[4])) for v in bank}
-                        if len(usable)<len(self.references):
-                            ratio = min(1.,1080/width,900/height)
-                            size = (round(width*ratio),round(height*ratio))
-                            bank = self.templates(size,ratio)
+                    if fast and not self.isInterruptionRequested() and (self.manual_missing or not bank):
+                        ratio = min(1.,1080/width,900/height)
+                        size = (round(width*ratio),round(height*ratio))
+                        bank = self.templates(size,ratio)
                 if self.isInterruptionRequested():
                     return
                 if not bank and neural is None:
@@ -392,6 +421,8 @@ class Detector(QThread):
                     backend = neural.backend if neural else ("D3D11" if search.accelerator else ("OpenCL" if search.gpu else "CPU"))
                     if fast and search:
                         backend += f" {search.used}/{len(bank)}"
+                    if search and self.studio_count:
+                        backend += f" • Studio {self.studio_count}"
                     finished = time.monotonic()
                     elapsed = finished-started
                     if search:
