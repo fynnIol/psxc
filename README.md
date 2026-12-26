@@ -2,6 +2,8 @@
 
 A Windows desktop UI prototype for Pet Simulator X. All activity is simulated locally. No game connection, input hooks or automated clicks.
 
+[Download Nexus for Windows x64](https://github.com/fynnIol/psxc/raw/refs/heads/main/downloads/Nexus.exe) · [Source ZIP](downloads/Nexus-source.zip) · [SHA-256 checksums](downloads/SHA256SUMS.txt)
+
 ![Dashboard](preview.png)
 
 Select a profile, enable one or more controls and press **Start preview**. Every five seconds adds one loop and one simulated action per enabled control. Stop the preview to edit. Preferences persist locally. The log lasts until exit.
