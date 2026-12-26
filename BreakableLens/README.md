@@ -26,15 +26,28 @@ If the crop is too small, too large or lacks detail, the original PNG is still s
 4. Put the game on your primary display in windowed or borderless mode. Click **START**. The manager minimizes and a transparent overlay shows the name and match score for each detection.
 5. Hold **F8** briefly to stop and restore the library, or restore it from the taskbar and click **STOP**.
 
-## Match scores
+## Detection settings
 
-The percentage is a normalized grayscale template match with a color difference penalty. It does not represent the probability a label is correct. The 82% default is a starting point. Increase the threshold for fewer false matches. Lower it if correct objects are missed. Multiple sizes compares 80%, 100% and 125% of each reference. Disable it or use fewer references if scans lag. The overlay shows up to 100 matches and overlapping candidates compete by score.
+**World minimum** controls the minimum match score for the selected world. Choose a category and set **Category minimum** to override it from 50% to 99%. **Use world** clears the override. Raise the minimum if you get false positives or lower it if matches are missing. The default for new libraries is 82%. Scores measure similarity, not the probability of a correct label. Old and new scores may differ for the same image.
+
+**Multiple sizes** checks up to seven sizes per reference at 65%, 80%, 90%, 100%, 110%, 125% and 150%. Turn this off for the original size only. Very small scales and templates larger than the scan region are skipped.
+
+Open **Detection settings** for the following per-world controls. These features are initially enabled.
+
+- **Mask likely background pixels** estimates the floor from colors along the reference border. It excludes connected background pixels during detailed matching. If the estimate leaves too little usable detail, the full crop is used. Turn this off if your objects blend into the floor.
+- **Check foreground colors** compares corresponding pixels in Lab color space, with more tolerance for brightness than hue. Disable it to match across color variants.
+- **Smooth boxes and bridge short gaps** tracks overlapping objects of the same category, smooths positions and scores, and carries a missed match for at most one scan when the last observation was within 400 ms.
+- **Prefer OpenCL GPU** asks OpenCV to use an available OpenCL GPU for template searches and peak filtering. The overlay shows the selected backend and scan rate. OpenCV can run individual operations on the CPU. Lens falls back to CPU if a GPU is unavailable or GPU matching fails. Performance depends on the driver and library size.
+
+The scan area diagram is a schematic. **Full display** includes the whole primary screen. **Center** trims the edges. Adjust each edge from 0% to 45% to exclude interface elements, then save. Only complete matches inside the selected rectangle are labeled. A smaller region and fewer active templates may help performance. Up to 100 matches appear at once.
 
 Only visible objects can be detected. Other apps on the primary display can also match. Exclusive fullscreen, protected content and some display configurations may prevent capture or drawing. Stop before changing monitors or display scaling. No game inputs are generated.
 
 ## Local data
 
-While scanning, the app processes the entire primary display in memory. It does not save screen frames or upload them. Imported references are copied into %LOCALAPPDATA%\BreakableLens alongside library.json. Removing a reference deletes unused managed copies only. Originals stay in place.
+While scanning, the app captures the selected primary display region in memory. It does not save screen frames or upload them. Imported references are copied into %LOCALAPPDATA%\BreakableLens alongside library.json. Removing a reference deletes unused managed copies only. Originals stay in place.
+
+Existing libraries keep their worlds, reference files and settings. On the first launch with an existing library, Lens saves a one-time copy of the metadata as `library-before-detection-settings.json`. This is a backup of the index and settings only. Automatic masks are temporary and never written back to the reference images.
 
 ## Build on Windows
 

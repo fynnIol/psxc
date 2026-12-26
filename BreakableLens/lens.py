@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt, QSize, QTimer, QRect, QLockFile
 from PySide6.QtGui import QColor, QPainter, QPen, QIcon, QPixmap, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
-    QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup)
+    QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup, QDialog, QSpinBox)
 from vision import Detector, read_image, cv
 
 HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
@@ -20,6 +20,7 @@ SNIPS = HOME / "Snips"
 COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
 NAMES = ["Coins", "Coin stacks", "Diamonds", "Presents", "Safes", "Vaults", "Chests", "Lucky blocks"]
 WORLDS = ("General", "Tech World", "Fantasy World")
+DEFAULT_OPTIONS = dict(mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
 
 
 def new_world(world):
@@ -34,6 +35,9 @@ def new_world(world):
 
 def load_library():
     saved = json.loads(DB.read_text(encoding="utf8")) if DB.exists() else {}
+    backup = HOME / "library-before-detection-settings.json"
+    if saved and not backup.exists():
+        backup.write_bytes(DB.read_bytes())
     if "worlds" not in saved:
         worlds = {name: new_world(name) for name in WORLDS}
         if "groups" in saved:
@@ -65,14 +69,15 @@ class Overlay(QWidget):
         p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
         fm = p.fontMetrics()
         count = len(self.frame[1]) if self.frame else 0
-        info = f"{count} matches" if self.frame else "Scanning"
+        info = (f"{count} matches   /   {self.frame[2]}   /   {self.frame[3]:.1f} FPS"
+                if self.frame else "Scanning")
         status = f"  LENS   •   {self.world}   /   {info}   /   F8  Stop  "
         rect = QRect(15, 14, fm.horizontalAdvance(status)+12, 30)
         p.fillRect(rect, QColor("#171529"))
         p.setPen(QColor("#d6caff"))
         p.drawText(rect, Qt.AlignCenter, status)
         if self.frame:
-            (w,h), boxes = self.frame
+            (w,h), boxes = self.frame[:2]
             for x,y,a,b,score,name,tint in reversed(boxes):
                 bounds = QRect(round(x*self.width()/w),round(y*self.height()/h),
                                round(a*self.width()/w),round(b*self.height()/h))
@@ -111,6 +116,77 @@ def row(parent, *widgets):
             line.addStretch()
         else:
             line.addWidget(w)
+
+
+class AreaPreview(QWidget):
+    """Diagram only. No display capture while editing options."""
+    def __init__(self, margins):
+        super().__init__()
+        self.margins = margins
+        self.setFixedSize(320,150)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#292b40"))
+        l,t,r,b = self.margins
+        box = QRect(round(l*3.2),round(t*1.5),round((100-l-r)*3.2),round((100-t-b)*1.5))
+        p.fillRect(box,QColor("#493575"))
+        p.setPen(QPen(QColor("#b5a1ff"),2))
+        p.drawRect(box.adjusted(1,1,-1,-1))
+        if box.width() > 90 and box.height() > 24:
+            p.drawText(box,Qt.AlignCenter,"Scan area")
+        p.end()
+
+
+class ScanSettings(QDialog):
+    def __init__(self, parent, options):
+        super().__init__(parent)
+        self.setWindowTitle("Detection settings")
+        self.setMinimumWidth(500)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22,18,22,18)
+        layout.setSpacing(12)
+        layout.addWidget(label(parent.library["active"]+" detection","heading"))
+        self.checks = {}
+        for key, title in (
+            ("mask","Mask likely background pixels"),
+            ("color","Check foreground colors"),
+            ("tracking","Smooth boxes and bridge short gaps"),
+            ("gpu","Prefer OpenCL GPU when available"),
+        ):
+            field = QCheckBox(title)
+            field.setChecked(options[key])
+            layout.addWidget(field)
+            self.checks[key] = field
+        layout.addWidget(label("Exclude from each edge of the primary display","muted"))
+        self.preview = AreaPreview(options["margins"])
+        row(layout,None,self.preview,None)
+        self.edges = []
+        for value in options["margins"]:
+            spin = QSpinBox()
+            spin.setRange(0,45)
+            spin.setSuffix("%")
+            spin.setValue(value)
+            self.edges.append(spin)
+            spin.valueChanged.connect(self.redraw)
+        left,top,right,bottom = self.edges
+        row(layout,label("Left"),left,None,label("Top"),top,None,
+            label("Right"),right,None,label("Bottom"),bottom)
+        row(layout,button("Full display",lambda:self.set_edges((0,0,0,0))),
+            button("Center",lambda:self.set_edges((15,10,15,15))),None,
+            button("Cancel",self.reject),button("Save",self.accept,"accent"))
+
+    def set_edges(self, values):
+        for spin, value in zip(self.edges,values):
+            spin.setValue(value)
+
+    def redraw(self):
+        self.preview.margins = [s.value() for s in self.edges]
+        self.preview.update()
+
+    def options(self):
+        return dict(margins=[s.value() for s in self.edges],
+                    **{k:v.isChecked() for k,v in self.checks.items()})
 
 
 class Library(QWidget):
@@ -170,7 +246,15 @@ class Library(QWidget):
         self.enabled = QCheckBox("Include in scan")
         self.enabled.toggled.connect(self.set_enabled)
         self.total = label("","muted")
-        row(content,self.enabled,None,self.total)
+        self.minimum = QSpinBox()
+        self.minimum.setRange(49,99)
+        self.minimum.setSpecialValueText("World")
+        self.minimum.setSuffix("%")
+        self.minimum.setToolTip("Set a category minimum or choose World to use the slider below.")
+        self.minimum.setKeyboardTracking(False)
+        self.minimum.valueChanged.connect(self.set_minimum)
+        row(content,self.enabled,None,label("Category minimum","muted"),self.minimum,
+            button("Use world",lambda:self.minimum.setValue(49)))
         self.gallery = QListWidget()
         self.gallery.setViewMode(QListView.IconMode)
         self.gallery.setResizeMode(QListView.Adjust)
@@ -204,7 +288,10 @@ class Library(QWidget):
         self.multi = QCheckBox("Multiple sizes")
         self.multi.setChecked(self.data["scales"])
         self.multi.toggled.connect(self.save)
-        row(controls,label("Minimum match"),self.slider,self.percent,None,self.multi)
+        self.multi.setToolTip("Compare 65%, 80%, 90%, 100%, 110%, 125% and 150% of each reference.")
+        row(controls,label("World minimum"),self.slider,self.percent,None,self.multi,
+            button("Detection settings",self.edit_detection))
+        controls.addWidget(self.total)
         self.action = button("START",self.toggle,"start")
         self.action.setFixedSize(152,50)
         row(root,self.options,None,self.action)
@@ -213,6 +300,26 @@ class Library(QWidget):
         self.timer.timeout.connect(self.check_stop)
         self.list.currentRowChanged.connect(self.refresh)
         self.rebuild(0)
+
+    def edit_detection(self):
+        dialog = ScanSettings(self,{**DEFAULT_OPTIONS, **self.data.get("detection",{})})
+        if dialog.exec() == QDialog.Accepted:
+            self.data["detection"] = dialog.options()
+            self.save()
+            self.summary()
+
+    def set_minimum(self,value):
+        if value == 49:
+            self.group.pop("minimum",None)
+        else:
+            self.group["minimum"] = value
+        self.save()
+
+    def summary(self):
+        n = sum(len(v["images"]) for v in self.groups if v["enabled"])
+        l,t,r,b = self.data.get("detection",{}).get("margins",(0,0,0,0))
+        area = f"{100-l-r}% wide × {100-t-b}% high" if l+t+r+b else "Full display"
+        self.total.setText(f"{n} images enabled in {self.library['active']}    •    {area}")
 
     def change_world(self, tab):
         name = tab.text()
@@ -276,8 +383,10 @@ class Library(QWidget):
         self.empty.setVisible(not g["images"])
         self.gallery.setVisible(bool(g["images"]))
         self.remove.setEnabled(False)
-        n = sum(len(v["images"]) for v in self.groups if v["enabled"])
-        self.total.setText(f"{n} images enabled in {self.library['active']}")
+        self.minimum.blockSignals(True)
+        self.minimum.setValue(g.get("minimum",49))
+        self.minimum.blockSignals(False)
+        self.summary()
         self.copy_button.setEnabled(bool(g["images"]))
         self.copy_button.setToolTip("Copy selected images, or all images in this category if none are selected.")
 
@@ -422,7 +531,7 @@ class Library(QWidget):
         if self.worker:
             self.stop()
             return
-        refs = [(g["name"],COLORS[i%len(COLORS)],HOME/path)
+        refs = [(g["name"],COLORS[i%len(COLORS)],HOME/path,g.get("minimum",self.slider.value())/100)
                 for i,g in enumerate(self.groups) if g["enabled"] for path in g["images"]]
         if not refs:
             QMessageBox.information(self,"References needed","Add at least one image to an enabled breakable first.")
@@ -441,7 +550,8 @@ class Library(QWidget):
         self.action.setText("STOP   /   F8")
         self.status.setText("●   SCANNING")
         self.error = ""
-        self.worker = Detector(refs,self.slider.value()/100,self.multi.isChecked())
+        self.worker = Detector(refs,self.multi.isChecked(),
+                               {**DEFAULT_OPTIONS, **self.data.get("detection",{})})
         self.worker.results.connect(self.draw)
         self.worker.failed.connect(self.record_error)
         self.worker.finished.connect(self.finished)
@@ -516,6 +626,7 @@ QSlider::groove:horizontal {height:5px;background:#34364d;border-radius:2px;}
 QSlider::sub-page:horizontal {background:#8965ff;}
 QSlider::handle:horizontal {width:16px;margin:-6px 0;background:#c0abff;border-radius:8px;}
 QLineEdit {padding:8px;background:#25273a;}
+QSpinBox {background:#232538;border:1px solid #464563;border-radius:6px;padding:5px;min-width:54px;}
 """
 
 if __name__ == "__main__":
