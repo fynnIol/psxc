@@ -1,0 +1,18 @@
+# Nexus
+
+A Windows desktop UI prototype for Pet Simulator X. All activity is simulated locally. No game connection, input hooks or automated clicks.
+
+![Dashboard](preview.png)
+
+Select a profile, enable one or more controls and press **Start preview**. Every five seconds adds one loop and one simulated action per enabled control. Stop the preview to edit. Preferences persist locally. The log lasts until exit.
+
+## Development
+
+Use Windows x64 with Node 24, Rust stable MSVC, Visual Studio C++ build tools and WebView2.
+
+- Run `npm ci` to install dependencies.
+- Run `npm run dev` for browser development.
+- Run `npm run build` then `npm test` for the browser smoke test with installed Chrome.
+- Run `npm run desktop` to build `src-tauri/target/release/nexus.exe`.
+
+The web preview hides the native title bar buttons. The Windows executable requires WebView2.

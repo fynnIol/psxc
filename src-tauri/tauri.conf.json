@@ -1,0 +1,21 @@
+{
+  "productName": "Nexus",
+  "version": "0.1.0",
+  "identifier": "app.nexus.psxpreview",
+  "build": { "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
+  "app": {
+    "windows": [
+      {
+        "title": "Nexus",
+        "width": 1140,
+        "height": 760,
+        "minWidth": 960,
+        "minHeight": 690,
+        "decorations": false,
+        "center": true,
+        "backgroundColor": "#0C0D14"
+      }
+    ]
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}
