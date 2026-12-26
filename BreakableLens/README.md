@@ -2,6 +2,19 @@
 
 Standalone Windows x64 companion to Nexus. This build has not been run or tested.
 
+## Training Studio
+
+1. Select a world. Add any missing categories in the main window, then open **Training Studio**. Each world has an independent dataset and model. Classic reference crops stay separate.
+2. Use **Ctrl+V** or **Add screenshots** for full gameplay scenes. Include different distances, backgrounds and angles. Avoid screenshots containing private chat. The left column switches scenes.
+3. Select a category on the right, then drag a tight rectangle over each visible example. Switch categories to label the other targets. Right-click a box to remove it. **Ctrl+Z** undoes the last edit on the current scene. Labels save automatically. Mark an empty scene **Background only** if it has no targets. Unmarked empty scenes are skipped.
+4. **Export YOLO** creates a standalone dataset with PNGs, normalized boxes and data.yaml. **Train model** makes its own snapshot, so you can skip manual export. The split aims for 20% validation while retaining every class in training. At least two labeled scenes are needed, with enough repeated classes to hold out a scene. Two is only a technical minimum. Use many varied, fully labeled scenes for a useful model.
+5. Choose epochs and click **Train model**. The external CPU trainer downloads YOLOv8n weights on first use and may fetch supporting files such as fonts. An internet connection is needed for these downloads. Training can take a long time. Check the log and epoch bar. Cancel before closing the dialog if you want to stop. Previous models stay on disk.
+6. After **Model ready**, choose **Done**, enable **AI mode**, set the confidence next to it (35% initially) and press **START**. **F8** stops scanning. ONNX Runtime runs on CPU with the selected scan region, tracking and enabled classes. The classic similarity controls and OpenCL settings apply only to classic matching. Neither score is a guarantee of accuracy.
+
+**Storage.** Studio keeps screenshots, labels and dated run folders in `%LOCALAPPDATA%\BreakableLens\Training\<world>`. Runs contain dataset copies, so allow disk space. The trainer writes validation metrics to `fit/results.csv` and exports the best checkpoint to `model.onnx`. A completed export updates `runs/current.txt`. Removing a scene excludes it from future exports and keeps its PNG and prior runs. Renaming categories preserves their IDs. Deleting a category leaves old boxes marked for removal or relabeling.
+
+**Trainer setup on another PC.** Install Python 3.12 x64 with the Windows py launcher and run `./setup-trainer.ps1` in PowerShell from this source directory. This creates a separate CPU environment under `%LOCALAPPDATA%\BreakableLens\Trainer-v1` and downloads the training dependencies. Annotation, dataset export and scanning with a previously exported model use the packaged application. No trained breakable model is included.
+
 ## Choose a world
 
 Select **General**, **Tech World** or **Fantasy World** before adding images. Each world keeps its own categories, references, enabled switches, minimum match and size setting. START scans only the selected world. Its name appears on the overlay. Stop scanning with F8 before changing worlds.
@@ -55,6 +68,6 @@ Use Python 3.12 x64 in a virtual environment from this folder.
 
 ```powershell
 python -m pip install -r requirements.txt
-python -m PyInstaller --onefile --windowed --name BreakableLens --icon ../src-tauri/icons/icon.ico lens.py
+python -m PyInstaller --onefile --windowed --name BreakableLens --add-data "trainer.py:." --icon ../src-tauri/icons/icon.ico lens.py
 ```
 

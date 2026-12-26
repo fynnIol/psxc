@@ -203,12 +203,19 @@ class Detector(QThread):
                 area = dict(left=left,top=top,width=width,height=height)
                 ratio = min(1., 1080/width, 900/height)
                 size = (round(width*ratio),round(height*ratio))
-                bank = self.templates(size, ratio)
+                neural = None
+                if "neural" in self.options:
+                    from neural import Model
+                    neural = Model(*self.options["neural"])
+                    size = (width,height)
+                    bank = []
+                else:
+                    bank = self.templates(size, ratio)
                 if self.isInterruptionRequested():
                     return
-                if not bank:
+                if not bank and neural is None:
                     raise ValueError("No templates fit. Try a larger scan area or different crops.")
-                gpu = opencl_gpu(self.options["gpu"])
+                gpu = opencl_gpu(neural is None and self.options["gpu"])
                 previous = []
                 last = time.monotonic()
                 while not self.isInterruptionRequested():
@@ -216,32 +223,35 @@ class Detector(QThread):
                     shot = np.asarray(capture.grab(area))
                     if shot.shape[:2] != (height,width):
                         raise RuntimeError("Display changed. Restart scanning.")
-                    bgr = cv.cvtColor(cv.resize(shot,size,interpolation=cv.INTER_AREA),cv.COLOR_BGRA2BGR)
-                    scene = cv.cvtColor(bgr,cv.COLOR_BGR2GRAY)
-                    if gpu:
-                        try:
-                            device_scene = cv.UMat(scene)
-                        except (cv.error,RuntimeError):
-                            gpu = opencl_gpu(False)
-                    found = []
-                    for name,color,minimum,tile,desc,dx,dy,w,h in bank:
-                        if self.isInterruptionRequested():
-                            return
-                        cutoff = max(.38,minimum-.18)
+                    if neural:
+                        found = neural.detect(cv.cvtColor(shot,cv.COLOR_BGRA2BGR))
+                    else:
+                        bgr = cv.cvtColor(cv.resize(shot,size,interpolation=cv.INTER_AREA),cv.COLOR_BGRA2BGR)
+                        scene = cv.cvtColor(bgr,cv.COLOR_BGR2GRAY)
                         if gpu:
                             try:
-                                hits = peaks(device_scene,cv.UMat(tile),cutoff,True)
-                            except (cv.error,RuntimeError,AttributeError,TypeError):
+                                device_scene = cv.UMat(scene)
+                            except (cv.error,RuntimeError):
                                 gpu = opencl_gpu(False)
-                        if not gpu:
-                            hits = peaks(scene,tile,cutoff,False)
-                        for px,py,coarse in hits:
-                            x,y = px-dx,py-dy
-                            if x<0 or y<0 or x+w>size[0] or y+h>size[1]:
-                                continue
-                            score = verify(bgr[y:y+h,x:x+w],desc,coarse,self.options["color"])
-                            if score >= minimum:
-                                found.append((x,y,w,h,score,name,color))
+                        found = []
+                        for name,color,minimum,tile,desc,dx,dy,w,h in bank:
+                            if self.isInterruptionRequested():
+                                return
+                            cutoff = max(.38,minimum-.18)
+                            if gpu:
+                                try:
+                                    hits = peaks(device_scene,cv.UMat(tile),cutoff,True)
+                                except (cv.error,RuntimeError,AttributeError,TypeError):
+                                    gpu = opencl_gpu(False)
+                            if not gpu:
+                                hits = peaks(scene,tile,cutoff,False)
+                            for px,py,coarse in hits:
+                                x,y = px-dx,py-dy
+                                if x<0 or y<0 or x+w>size[0] or y+h>size[1]:
+                                    continue
+                                score = verify(bgr[y:y+h,x:x+w],desc,coarse,self.options["color"])
+                                if score >= minimum:
+                                    found.append((x,y,w,h,score,name,color))
                     boxes = suppress(found)
                     now = time.monotonic()
                     if self.options["tracking"]:
@@ -257,7 +267,7 @@ class Detector(QThread):
                     sx,sy = width/size[0],height/size[1]
                     mapped = [(left+x*sx,top+y*sy,w*sx,h*sy,*rest)
                               for x,y,w,h,*rest in boxes]
-                    backend = "OpenCL" if gpu else "CPU"
+                    backend = "YOLO CPU" if neural else ("OpenCL" if gpu else "CPU")
                     fps = 1/max(now-last,.001)
                     last = now
                     self.results.emit(((sw,sh),mapped,backend,fps))

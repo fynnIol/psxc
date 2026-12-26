@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QList
     QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
     QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup, QDialog, QSpinBox)
 from vision import Detector, read_image, cv
+from studio import Studio, active_job
 
 HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
 DB = HOME / "library.json"
@@ -204,7 +205,14 @@ class Library(QWidget):
         root.setContentsMargins(26,22,26,22)
         root.setSpacing(16)
         self.status = label("●   IDLE", "pill")
-        row(root,label("Breakable Lens","brand"),label("  /   NEXUS","muted"),None,self.status)
+        self.studio = button("Training Studio", self.open_studio, "accent")
+        self.ai = QCheckBox("AI mode")
+        self.conf = QSpinBox()
+        self.conf.setRange(1,99)
+        self.conf.setSuffix("%")
+        self.conf.setToolTip("Minimum AI confidence for the current world")
+        self.ai.toggled.connect(self.mode_changed)
+        row(root,label("Breakable Lens","brand"),None,self.studio,self.ai,self.conf,self.status)
         self.world_bar = QWidget()
         tabs = QHBoxLayout(self.world_bar)
         tabs.setContentsMargins(0,0,0,0)
@@ -289,17 +297,44 @@ class Library(QWidget):
         self.multi.setChecked(self.data["scales"])
         self.multi.toggled.connect(self.save)
         self.multi.setToolTip("Compare 65%, 80%, 90%, 100%, 110%, 125% and 150% of each reference.")
-        row(controls,label("World minimum"),self.slider,self.percent,None,self.multi,
+        row(controls,label("Classic minimum"),self.slider,self.percent,None,self.multi,
             button("Detection settings",self.edit_detection))
         controls.addWidget(self.total)
         self.action = button("START",self.toggle,"start")
         self.action.setFixedSize(152,50)
         row(root,self.options,None,self.action)
-        root.addWidget(label("Primary display only    •    F8 stops scanning    •    Match scores measure visual similarity    •    Local processing","muted"))
+        root.addWidget(label("Primary display only    •    F8 stops scanning    •    Classic similarity or AI confidence    •    Local processing","muted"))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_stop)
         self.list.currentRowChanged.connect(self.refresh)
         self.rebuild(0)
+        self.restore_mode()
+
+    def open_studio(self):
+        if self.worker:
+            return
+        self.paste_key.setEnabled(False)
+        try:
+            studio = Studio(self,COLORS)
+            studio.exec()
+            studio.deleteLater()
+        except Exception as exc:
+            QMessageBox.warning(self,"Training Studio",str(exc))
+        finally:
+            self.paste_key.setEnabled(True)
+            self.mode_changed()
+
+    def restore_mode(self):
+        self.conf.setValue(self.data.get("ai_threshold",35))
+        self.ai.setChecked(bool(self.data.get("ai_mode",False)))
+        self.mode_changed()
+
+    def mode_changed(self):
+        use_ai = self.ai.isChecked()
+        self.conf.setEnabled(use_ai and self.worker is None)
+        for control in (self.slider,self.multi,self.minimum):
+            control.setEnabled(not use_ai)
+        self.summary()
 
     def edit_detection(self):
         dialog = ScanSettings(self,{**DEFAULT_OPTIONS, **self.data.get("detection",{})})
@@ -319,13 +354,16 @@ class Library(QWidget):
         n = sum(len(v["images"]) for v in self.groups if v["enabled"])
         l,t,r,b = self.data.get("detection",{}).get("margins",(0,0,0,0))
         area = f"{100-l-r}% wide × {100-t-b}% high" if l+t+r+b else "Full display"
-        self.total.setText(f"{n} images enabled in {self.library['active']}    •    {area}")
+        info = f"{n} images enabled in {self.library['active']}"
+        if self.ai.isChecked():
+            info = "YOLO • CPU" if active_job(self.library["active"]) else "Train a model in Training Studio"
+        self.total.setText(f"{info}    •    {area}")
 
     def change_world(self, tab):
         name = tab.text()
         if self.worker or name == self.library["active"]:
             return
-        self.data.update(threshold=self.slider.value(), scales=self.multi.isChecked())
+        self.save()
         self.library["active"] = name
         self.data = self.library["worlds"][name]
         self.groups = self.data["groups"]
@@ -333,6 +371,7 @@ class Library(QWidget):
         self.multi.blockSignals(True)
         self.multi.setChecked(self.data["scales"])
         self.multi.blockSignals(False)
+        self.restore_mode()
         self.rebuild(0)
         self.save()
 
@@ -391,7 +430,8 @@ class Library(QWidget):
         self.copy_button.setToolTip("Copy selected images, or all images in this category if none are selected.")
 
     def save(self):
-        self.data.update(threshold=self.slider.value(),scales=self.multi.isChecked())
+        self.data.update(threshold=self.slider.value(),scales=self.multi.isChecked(),
+                         ai_threshold=self.conf.value(),ai_mode=self.ai.isChecked())
         temp = DB.with_suffix(".tmp")
         temp.write_text(json.dumps(self.library, indent=2),encoding="utf8")
         temp.replace(DB)
@@ -533,7 +573,16 @@ class Library(QWidget):
             return
         refs = [(g["name"],COLORS[i%len(COLORS)],HOME/path,g.get("minimum",self.slider.value())/100)
                 for i,g in enumerate(self.groups) if g["enabled"] for path in g["images"]]
-        if not refs:
+        options = {**DEFAULT_OPTIONS, **self.data.get("detection",{})}
+        if self.ai.isChecked():
+            job = active_job(self.library["active"])
+            if not job:
+                QMessageBox.information(self,"AI mode","Train a model for this world in Training Studio first.")
+                return
+            categories = {g["training_id"]:(g["name"],COLORS[i%len(COLORS)])
+                          for i,g in enumerate(self.groups) if g["enabled"] and "training_id" in g}
+            options["neural"] = (job,categories,self.conf.value()/100)
+        elif not refs:
             QMessageBox.information(self,"References needed","Add at least one image to an enabled breakable first.")
             return
         self.save()
@@ -545,13 +594,15 @@ class Library(QWidget):
             QMessageBox.warning(self,"Display unavailable","Windows could not exclude the overlay from capture. Use Windows 10 version 2004 or newer with desktop composition enabled.")
             return
         self.body.setEnabled(False)
+        self.studio.setEnabled(False)
+        self.ai.setEnabled(False)
+        self.conf.setEnabled(False)
         self.world_bar.setEnabled(False)
         self.options.setEnabled(False)
         self.action.setText("STOP   /   F8")
         self.status.setText("●   SCANNING")
         self.error = ""
-        self.worker = Detector(refs,self.multi.isChecked(),
-                               {**DEFAULT_OPTIONS, **self.data.get("detection",{})})
+        self.worker = Detector(refs,self.multi.isChecked(),options)
         self.worker.results.connect(self.draw)
         self.worker.failed.connect(self.record_error)
         self.worker.finished.connect(self.finished)
@@ -582,6 +633,9 @@ class Library(QWidget):
         self.worker = None
         self.status.setText("●   IDLE")
         self.body.setEnabled(True)
+        self.studio.setEnabled(True)
+        self.ai.setEnabled(True)
+        self.mode_changed()
         self.world_bar.setEnabled(True)
         self.options.setEnabled(True)
         self.action.setText("START")
