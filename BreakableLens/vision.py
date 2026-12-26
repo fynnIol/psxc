@@ -1,6 +1,8 @@
 """Local screen matching. No captured pixels leave this worker."""
 import time
 import os
+from contextlib import ExitStack
+from pipeline import Frames, Proposals
 from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from pathlib import Path
@@ -160,16 +162,31 @@ def peaks(scene, tile, threshold, accelerated):
 
 class Search:
     """Rotate global searches. Locally re-match detections on intervening frames."""
-    def __init__(self,bank,options,gpu,pool):
+    def __init__(self,bank,options,gpu,pool,accelerator):
         self.bank = bank
         self.gpu = gpu
         self.fast = options["fast"]
         self.color = options["color"]
         self.pool = pool
+        self.accelerator = accelerator
         self.device_tiles = {}
         self.last_hits = []
         self.cursor = 0
-        self.batch = min(8,len(bank)) if self.fast else len(bank)
+        self.limit = 24 if accelerator else 8
+        self.batch = min(12 if accelerator else 4,len(bank)) if self.fast else len(bank)
+        self.used = self.batch
+        self.cost = 0
+
+    def adapt(self,elapsed):
+        if not self.fast:
+            return
+        # Leave headroom for capture, tracking and presenting the overlay.
+        self.cost = .7*self.cost+.3*elapsed if self.cost else elapsed
+        if self.cost > .024 and self.batch > 1:
+            self.batch = max(1,int(self.batch*.7))
+            self.cost = 0
+        elif self.cost < .013 and self.batch < min(self.limit,len(self.bank)):
+            self.batch += 1
 
     def global_hits(self,idx):
         entry = self.bank[idx]
@@ -194,6 +211,7 @@ class Search:
             except (cv.error,RuntimeError):
                 self.gpu = opencl_gpu(False)
         count = len(self.bank)
+        self.used = self.batch
         indices = [(self.cursor+i)%count for i in range(self.batch)]
         self.cursor = (self.cursor+self.batch)%count
         found = []
@@ -211,16 +229,25 @@ class Search:
                 found.append(box)
 
         # OpenCL is thread-local. Schedule only CPU correlation on worker threads.
-        if self.fast and not self.gpu:
+        results = None
+        if self.accelerator:
+            try:
+                results = self.accelerator.search(self.scene,indices,self.bank)
+            except (OSError,cv.error):
+                self.accelerator.close()
+                self.accelerator = None
+                self.limit = 8
+                self.batch = min(self.batch,4)
+        if results is None and self.fast and not self.gpu:
             results = self.pool.map(self.global_hits,indices)
-        else:
+        elif results is None:
             results = map(self.global_hits,indices)
         for idx,hits in zip(indices,results):
             if stopped():
                 return []
             for hit in hits:
                 add(idx,*hit)
-        if self.batch < count:
+        if self.used < count:
             for idx,box in self.last_hits:
                 if idx in indices:
                     continue
@@ -286,7 +313,9 @@ class Detector(QThread):
 
     def run(self):
         try:
-            with mss.mss() as capture, ThreadPoolExecutor(max_workers=min(4,max(1,(os.cpu_count() or 2)//2))) as pool:
+            with ExitStack() as stack:
+                capture = stack.enter_context(mss.mss())
+                pool = stack.enter_context(ThreadPoolExecutor(max_workers=min(4,max(1,(os.cpu_count() or 2)//2))))
                 display = next(m for m in capture.monitors[1:] if m["left"] == m["top"] == 0)
                 sw,sh = display["width"],display["height"]
                 l,t,r,b = self.options["margins"]
@@ -299,7 +328,7 @@ class Detector(QThread):
                 neural = None
                 if "neural" in self.options:
                     from neural import Model
-                    neural = Model(*self.options["neural"])
+                    neural = Model(*self.options["neural"],gpu=self.options["gpu"])
                     size = (width,height)
                     bank = []
                 else:
@@ -314,19 +343,37 @@ class Detector(QThread):
                     return
                 if not bank and neural is None:
                     raise ValueError("No templates fit. Try a larger scan area or different crops.")
-                gpu = opencl_gpu(neural is None and self.options["gpu"])
-                search = None if neural else Search(bank,self.options,gpu,pool)
+                accelerator = None
+                if fast and neural is None and self.options["gpu"]:
+                    try:
+                        accelerator = Proposals(bank,size)
+                        stack.callback(accelerator.close)
+                    except (OSError,AttributeError):
+                        pass
+                gpu = opencl_gpu(neural is None and not fast and self.options["gpu"])
+                search = None if neural else Search(bank,self.options,gpu,pool,accelerator)
+                frames = stack.enter_context(Frames(area,fast))
                 previous = []
-                last = time.monotonic()
+                sample_start = time.monotonic()
+                completed = 0
+                fps = 0.
+                last_shot = None
                 while not self.isInterruptionRequested():
+                    shot = frames.get()
+                    if shot is None:
+                        # A static DXGI desktop may produce no new pixels. Complete
+                        # rotating template sweeps without queuing old frames.
+                        if last_shot is None:
+                            continue
+                        shot = last_shot
+                    last_shot = shot
                     started = time.monotonic()
-                    shot = np.asarray(capture.grab(area))
                     if shot.shape[:2] != (height,width):
                         raise RuntimeError("Display changed. Restart scanning.")
                     if neural:
                         boxes = suppress(neural.detect(shot))
                     else:
-                        small = cv.resize(shot,size,interpolation=cv.INTER_AREA)
+                        small = cv.resize(shot,size,interpolation=cv.INTER_LINEAR if fast else cv.INTER_AREA)
                         boxes = search.scan(cv.cvtColor(small,cv.COLOR_BGRA2BGR),self.isInterruptionRequested)
                     now = time.monotonic()
                     if self.options["tracking"]:
@@ -342,12 +389,20 @@ class Detector(QThread):
                     sx,sy = width/size[0],height/size[1]
                     mapped = [(left+x*sx,top+y*sy,w*sx,h*sy,*rest)
                               for x,y,w,h,*rest in boxes]
-                    backend = "YOLO CPU" if neural else ("OpenCL" if search.gpu else "CPU")
+                    backend = neural.backend if neural else ("D3D11" if search.accelerator else ("OpenCL" if search.gpu else "CPU"))
                     if fast and search:
-                        backend += f" {search.batch}/{len(bank)}"
-                    fps = 1/max(now-last,.001)
-                    last = now
+                        backend += f" {search.used}/{len(bank)}"
+                    finished = time.monotonic()
+                    elapsed = finished-started
+                    if search:
+                        search.adapt(elapsed)
+                    completed += 1
+                    if finished-sample_start >= .5 or not fps:
+                        fps = completed/max(finished-sample_start,.001)
+                        sample_start,completed = finished,0
+                    backend = f"{frames.backend} • {backend} • {elapsed*1000:.1f} ms"
                     self.results.emit(((sw,sh),mapped,backend,fps))
-                    self.msleep(max(1,int((33 if fast else 100)-(time.monotonic()-started)*1000)))
+                    if not fast:
+                        self.msleep(max(1,int(100-elapsed*1000)))
         except Exception as exc:
             self.failed.emit(str(exc))

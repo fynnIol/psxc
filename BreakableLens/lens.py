@@ -98,6 +98,16 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setGeometry(QApplication.primaryScreen().geometry())
         self.frame = None
+        self.pending = None
+        self.render_timer = QTimer(self)
+        self.render_timer.setTimerType(Qt.PreciseTimer)
+        self.render_timer.timeout.connect(self.present)
+        self.render_timer.start(16)
+
+    def present(self):
+        if self.pending is not None:
+            self.frame,self.pending = self.pending,None
+            self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -185,11 +195,11 @@ class ScanSettings(QDialog):
         layout.addWidget(label(parent.library["active"]+" detection","heading"))
         self.checks = {}
         for key, title in (
-            ("fast","Fast scan  •  rotate templates and recheck nearby matches"),
+            ("fast","Fast scan  •  adaptive search and uncapped detection"),
             ("mask","Mask likely background pixels"),
             ("color","Check foreground colors"),
             ("tracking","Smooth boxes and bridge short gaps"),
-            ("gpu","Prefer OpenCL GPU when available"),
+            ("gpu","GPU acceleration  •  Direct3D / DirectML / OpenCL"),
         ):
             field = QCheckBox(title)
             field.setChecked(options[key])
@@ -392,7 +402,7 @@ class Library(QWidget):
         area = f"{100-l-r}% wide × {100-t-b}% high" if l+t+r+b else "Full display"
         info = f"{n} images enabled in {self.library['active']}"
         if self.ai.isChecked():
-            info = "YOLO • CPU" if active_job(self.library["active"]) else "Train a model in Training Studio"
+            info = "YOLO • ready" if active_job(self.library["active"]) else "Train a model in Training Studio"
         mode = "Fast" if self.data.get("detection",{}).get("fast",True) else "Full"
         self.total.setText(f"{info}    •    {area}    •    {mode}")
 
@@ -650,8 +660,7 @@ class Library(QWidget):
 
     def draw(self,frame):
         if self.overlay and self.worker and not self.worker.isInterruptionRequested():
-            self.overlay.frame = frame
-            self.overlay.update()
+            self.overlay.pending = frame
 
     def record_error(self,message):
         self.error = message

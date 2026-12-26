@@ -9,7 +9,7 @@ Standalone Windows x64 companion to Nexus. This build has not been run or tested
 3. Select a category on the right, then drag a tight rectangle over each visible example. Switch categories to label the other targets. Right-click a box to remove it. **Ctrl+Z** undoes the last edit on the current scene. Labels save automatically. Mark an empty scene **Background only** if it has no targets. Unmarked empty scenes are skipped.
 4. **Export YOLO** creates a standalone dataset with PNGs, normalized boxes and data.yaml. **Train model** makes its own snapshot, so you can skip manual export. The split aims for 20% validation while retaining every class in training. At least two labeled scenes are needed, with enough repeated classes to hold out a scene. Two is only a technical minimum. Use many varied, fully labeled scenes for a useful model.
 5. Choose epochs and click **Train model**. The external CPU trainer downloads YOLOv8n weights on first use and may fetch supporting files such as fonts. An internet connection is needed for these downloads. Training can take a long time. Check the log and epoch bar. Cancel before closing the dialog if you want to stop. Previous models stay on disk.
-6. After **Model ready**, choose **Done**, enable **AI mode**, set the confidence next to it (35% initially) and press **START**. **F8** stops scanning. ONNX Runtime runs on CPU with the selected scan region, tracking and enabled classes. The classic similarity controls and OpenCL settings apply only to classic matching. Neither score is a guarantee of accuracy.
+6. After **Model ready**, choose **Done**, enable **AI mode**, set the confidence next to it (35% initially) and press **START**. **F8** stops scanning. ONNX Runtime prefers DirectML when GPU acceleration is enabled, with CPU fallback. Scan regions, tracking and enabled classes apply in both modes. The classic similarity controls apply only to template matching. Neither score is a guarantee of accuracy.
 
 **Storage.** Studio keeps screenshots, labels and dated run folders in `%LOCALAPPDATA%\BreakableLens\Training\<world>`. Runs contain dataset copies, so allow disk space. The trainer writes validation metrics to `fit/results.csv` and exports the best checkpoint to `model.onnx`. A completed export updates `runs/current.txt`. Removing a scene excludes it from future exports and keeps its PNG and prior runs. Renaming categories preserves their IDs. Deleting a category leaves old boxes marked for removal or relabeling.
 
@@ -51,11 +51,19 @@ If the crop is too small, too large or lacks detail, the original PNG is still s
 
 Open **Detection settings** for the following per-world controls. These features are initially enabled.
 
-- **Fast scan** targets a 33 ms frame interval instead of 100 ms. Classic searches use a reduced scene up to 720 × 540, with a higher-resolution fallback for tiny references. Each frame searches up to eight reference/size combinations across the region, alternating categories and sizes. Previously found objects get local searches between full searches. CPU searches run in parallel and OpenCL reuses uploaded templates. The overlay shows batch size over total combinations, such as 8/56. This example takes seven frames to cover the bank. FPS reports display updates, not full bank sweeps. Turn Fast scan off to check every template every frame at full scan resolution, especially for small or fast-moving targets. AI mode uses the same model at either setting. Actual speed depends on hardware and library size.
+- **Fast scan** removes the old 33 ms delay and adjusts the number of templates per frame according to recent search times. The native Direct3D 11 path screens up to 24 templates in a single dispatch. It estimates correlations from 64 samples, selects a candidate per 16 × 16 cell for each template, then checks candidates against the full resized template and color settings. A reduced scene up to 720 × 540 and partial template sweeps favor speed. Tiny references can trigger a higher-resolution fallback. Fast scan can miss adjacent or small objects. Turn it off to use the full classic search, or to slow the update rate for AI.
 - **Mask likely background pixels** estimates the floor from colors along the reference border. It excludes connected background pixels during detailed matching. If the estimate leaves too little usable detail, the full crop is used. Turn this off if your objects blend into the floor.
 - **Check foreground colors** compares corresponding pixels in Lab color space, with more tolerance for brightness than hue. Disable it to match across color variants.
 - **Smooth boxes and bridge short gaps** tracks overlapping objects of the same category, smooths positions and scores, and carries a missed match for at most one scan when the last observation was within 400 ms.
-- **Prefer OpenCL GPU** asks OpenCV to use an available OpenCL GPU for template searches and peak filtering. The overlay shows the selected backend and scan rate. OpenCV can run individual operations on the CPU. Lens falls back to CPU if a GPU is unavailable or GPU matching fails. Performance depends on the driver and library size.
+- **GPU acceleration** uses Direct3D 11 on the hardware adapter with the most dedicated video memory for fast classic matching, OpenCL for full classic matching, and DirectML for YOLO. CPU fallback is available. Some steps, including detailed candidate verification, still run on the CPU.
+
+### Reading performance
+
+**DXGI** means DirectX desktop duplication is active. **MSS** indicates the fallback. Capture runs separately and keeps only the latest frame. Detection can reuse the last image on a static desktop to continue rotating through templates. If protected capture or a display mode blocks the overlay, try a borderless window.
+
+**D3D11** indicates the native classic matcher. **YOLO DirectML** indicates that the DirectML execution provider is active for the model. **CPU** indicates fallback or disabled GPU acceleration. A fraction such as 12/84 means 12 template variants were searched across the scan region this update, out of 84 total. Recent hits also get local rechecks between passes.
+
+**ms** measures processing time for the current scan, excluding the wait for a frame. **FPS** counts completed detection updates over roughly half a second. This is separate from the game frame rate, the number of new screen frames captured and the overlay redraw rate. Overlay updates are coalesced at roughly 60 Hz. No fixed FPS is guaranteed. Reduce the scan area or disable unused categories to improve full-library coverage.
 
 The scan area diagram is a schematic. **Full display** includes the whole primary screen. **Center** trims the edges. Adjust each edge from 0% to 45% to exclude interface elements, then save. Only complete matches inside the selected rectangle are labeled. A smaller region and fewer active templates may help performance. Up to 100 matches appear at once.
 
@@ -69,10 +77,11 @@ Existing libraries keep their worlds, reference files and settings. On the first
 
 ## Build on Windows
 
-Use Python 3.12 x64 in a virtual environment from this folder.
+Use Python 3.12 x64 in a clean virtual environment from this folder. Open an x64 Visual Studio developer shell with the Windows SDK, MSVC and fxc available. Use only the DirectML ONNX Runtime distribution in this environment.
 
 ```powershell
 python -m pip install -r requirements.txt
-python -m PyInstaller --onefile --windowed --name BreakableLens --add-data "trainer.py:." --icon ../src-tauri/icons/icon.ico lens.py
+.\build-native.cmd native
+python -m PyInstaller Lens.spec
 ```
 
