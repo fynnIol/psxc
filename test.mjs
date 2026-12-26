@@ -27,7 +27,7 @@ try {
   await page.waitForTimeout(1150);
   assert.deepEqual(await page.locator("h3").allTextContents(), t);
   assert.equal(t[2], "2");
-  await click("Profiles");
+  await click("Settings");
   await page.locator("input").fill("Demo");
   await click("Create profile");
   await page.getByRole("switch", { name: "Egg hatching" }).click();

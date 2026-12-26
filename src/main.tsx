@@ -6,7 +6,7 @@ import {
   LayoutGrid,
   Layers,
   Settings2,
-  ScrollText,
+  Blocks,
   Play,
   Square,
   Minus,
@@ -20,7 +20,6 @@ import {
   Gift,
   Activity,
   CheckCircle2,
-  SlidersHorizontal,
   Plus,
   Check,
   FlaskConical,
@@ -32,8 +31,8 @@ import "./style.css";
 import logo from "./logo.svg";
 
 const win = isTauri() ? getCurrentWindow() : null;
-const nav = [LayoutGrid, Layers, ScrollText, Settings2];
-const pages = ["Dashboard", "Profiles", "Activity log", "Settings"];
+const nav = [LayoutGrid, Pickaxe, Egg, Blocks, Settings2];
+const pages = ["Dashboard", "Farming", "Hatching", "Misc", "Settings"];
 const features = ["Farming", "Egg hatching", "Claim rewards"];
 const icons = [Pickaxe, Egg, Gift];
 const initial = {
@@ -58,6 +57,7 @@ function App() {
     [seconds, tick] = useState(0),
     [name, type] = useState("");
   const [events, log] = useState<string[]>(["Preview loaded"]);
+  const [expanded, expand] = useState(false);
   const active = prefs.profiles[prefs.selected];
   const count = active.enabled.filter(Boolean).length;
   function note(s: string) {
@@ -95,17 +95,29 @@ function App() {
     note(features[i] + (enabled[i] ? " enabled" : " disabled"));
     tick(0);
   }
+  const featureControl = (i: number) => {
+    const Icon = icons[i];
+    return (
+      <div key={features[i]} className="feature">
+        <Icon />
+        {features[i]}
+        <button
+          disabled={!!start}
+          aria-label={features[i]}
+          role="switch"
+          aria-checked={active.enabled[i]}
+          onClick={() => change(i)}
+        />
+      </div>
+    );
+  };
   const history = (all: boolean) => (
     <section>
       <header>
         Activity{" "}
-        {all ? (
-          "log"
-        ) : (
-          <button className="link" onClick={() => go(2)}>
-            View all <ChevronRight />
-          </button>
-        )}
+        <button className="link" onClick={() => expand(!all)}>
+          {all ? "Show less" : "View all"} <ChevronRight />
+        </button>
       </header>
       {events.slice(0, all ? 100 : 4).map((s, i) => (
         <div key={i} className="entry">
@@ -129,6 +141,7 @@ function App() {
             <button
               key={s}
               className={page === i ? "selected" : ""}
+              aria-current={page === i ? "page" : undefined}
               onClick={() => go(i)}
             >
               <Icon />
@@ -199,8 +212,8 @@ function App() {
                     )}
                   </button>
                   <button onClick={() => go(1)}>
-                    <SlidersHorizontal />
-                    Profiles
+                    <Pickaxe />
+                    Farming
                   </button>
                 </div>
               </div>
@@ -228,105 +241,109 @@ function App() {
               <div className="panels">
                 <section>
                   <header>Quick controls</header>
-                  {features.map((f, i) => {
-                    const Icon = icons[i];
-                    return (
-                      <div key={f} className="feature">
-                        <Icon />
-                        {f}
-                        <button
-                          disabled={!!start}
-                          aria-label={f}
-                          role="switch"
-                          aria-checked={active.enabled[i]}
-                          onClick={() => change(i)}
-                        />
-                      </div>
-                    );
-                  })}
+                  {features.map((_, i) => featureControl(i))}
                 </section>
-                {history(false)}
+                {history(expanded)}
               </div>
             </>
-          ) : page === 1 ? (
+          ) : page < 4 ? (
             <section>
-              <header>Saved profiles</header>
-              {prefs.profiles.map((p, i) => (
-                <button
-                  key={i}
-                  disabled={!!start}
-                  className={"profile " + (active === p ? "selected" : "")}
-                  onClick={() => {
-                    set({ ...prefs, selected: i });
+              <header>
+                {active.name}
+                <button className="link" onClick={() => go(0)}>
+                  Dashboard <ChevronRight />
+                </button>
+              </header>
+              {featureControl(page - 1)}
+              <p>
+                {
+                  [
+                    "Include farming in this profile’s preview.",
+                    "Include egg hatching in this profile’s preview.",
+                    "Include reward claims in this profile’s preview.",
+                  ][page - 1]
+                }
+              </p>
+            </section>
+          ) : (
+            <>
+              <section>
+                <header>Saved profiles</header>
+                {prefs.profiles.map((p, i) => (
+                  <button
+                    key={i}
+                    disabled={!!start}
+                    className={"profile " + (active === p ? "selected" : "")}
+                    onClick={() => {
+                      set({ ...prefs, selected: i });
+                      tick(0);
+                      note("Selected " + p.name);
+                      go(0);
+                    }}
+                  >
+                    <Layers />
+                    {p.name}
+                    {active === p && <Check />}
+                  </button>
+                ))}
+                <form
+                  className="row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (start || !name.trim()) return;
+                    set({
+                      ...prefs,
+                      selected: prefs.profiles.length,
+                      profiles: [
+                        ...prefs.profiles,
+                        { name: name.trim(), enabled: [true, false, false] },
+                      ],
+                    });
+                    note("Created " + name.trim());
+                    type("");
                     tick(0);
-                    note("Selected " + p.name);
                     go(0);
                   }}
                 >
-                  <Layers />
-                  {p.name}
-                  {active === p && <Check />}
-                </button>
-              ))}
-              <form
-                className="row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (start || !name.trim()) return;
-                  set({
-                    ...prefs,
-                    selected: prefs.profiles.length,
-                    profiles: [
-                      ...prefs.profiles,
-                      { name: name.trim(), enabled: [true, false, false] },
-                    ],
-                  });
-                  note("Created " + name.trim());
-                  type("");
-                  tick(0);
-                  go(0);
-                }}
-              >
-                <input
-                  placeholder="New profile name"
-                  maxLength={24}
-                  value={name}
-                  onChange={(e) => type(e.target.value)}
-                />
-                <button
-                  className="primary"
-                  disabled={
-                    !!start ||
-                    !name.trim() ||
-                    prefs.profiles.some(
-                      (p) => p.name.toLowerCase() === name.trim().toLowerCase(),
-                    )
-                  }
-                >
-                  <Plus />
-                  Create profile
-                </button>
-              </form>
-            </section>
-          ) : page === 2 ? (
-            history(true)
-          ) : (
-            <section>
-              <header>Preferences</header>
-              <div className="feature">
-                Interface animations
-                <button
-                  role="switch"
-                  aria-label="Interface animations"
-                  aria-checked={prefs.motion}
-                  onClick={() => set({ ...prefs, motion: !prefs.motion })}
-                />
-              </div>
-              <p>
-                Profiles and preferences are saved on this PC. Activity clears
-                on exit.
-              </p>
-            </section>
+                  <input
+                    placeholder="New profile name"
+                    maxLength={24}
+                    value={name}
+                    onChange={(e) => type(e.target.value)}
+                  />
+                  <button
+                    className="primary"
+                    disabled={
+                      !!start ||
+                      !name.trim() ||
+                      prefs.profiles.some(
+                        (p) =>
+                          p.name.toLowerCase() === name.trim().toLowerCase(),
+                      )
+                    }
+                  >
+                    <Plus />
+                    Create profile
+                  </button>
+                </form>
+              </section>
+              <section>
+                <header>Preferences</header>
+                <div className="feature">
+                  Interface animations
+                  <button
+                    role="switch"
+                    aria-label="Interface animations"
+                    aria-checked={prefs.motion}
+                    onClick={() => set({ ...prefs, motion: !prefs.motion })}
+                  />
+                </div>
+                <p>
+                  Profiles and preferences are saved on this PC. Activity clears
+                  on exit.
+                </p>
+              </section>
+            </>
           )}
           <p className="hint">
             {start
