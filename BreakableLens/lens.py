@@ -1,0 +1,398 @@
+import ctypes
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QSize, QTimer, QRect, QLockFile
+from PySide6.QtGui import QColor, QPainter, QPen, QIcon, QPixmap, QFont
+from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QListWidget,
+    QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
+    QFileDialog, QSlider, QCheckBox, QFrame)
+from vision import Detector, read_image, cv
+
+HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
+DB = HOME / "library.json"
+COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
+NAMES = ["Coins", "Coin stacks", "Diamonds", "Presents", "Safes", "Vaults", "Chests", "Lucky blocks"]
+USER = ctypes.WinDLL("user32", use_last_error=True)
+USER.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+USER.GetAsyncKeyState.restype = ctypes.c_short
+Flag = Qt.WindowType
+
+
+class Overlay(QWidget):
+    def __init__(self):
+        super().__init__(None, Flag.FramelessWindowHint | Flag.Tool | Flag.WindowStaysOnTopHint |
+                        Flag.WindowTransparentForInput | Flag.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setGeometry(QApplication.primaryScreen().geometry())
+        self.frame = None
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
+        fm = p.fontMetrics()
+        count = len(self.frame[1]) if self.frame else 0
+        status = f"  LENS   •   {count} matches    /    F8  Stop  " if self.frame else "  LENS   •   Scanning    /    F8  Stop  "
+        rect = QRect(15, 14, fm.horizontalAdvance(status)+12, 30)
+        p.fillRect(rect, QColor("#171529"))
+        p.setPen(QColor("#d6caff"))
+        p.drawText(rect, Qt.AlignCenter, status)
+        if self.frame:
+            (w,h), boxes = self.frame
+            for x,y,a,b,score,name,tint in reversed(boxes):
+                bounds = QRect(round(x*self.width()/w),round(y*self.height()/h),
+                               round(a*self.width()/w),round(b*self.height()/h))
+                p.setPen(QPen(QColor(tint),2))
+                p.drawRoundedRect(bounds,5,5)
+                text = f"{name}   {score:.0%}"
+                width = fm.horizontalAdvance(text)+16
+                label = QRect(max(0,min(bounds.left(),self.width()-width)),
+                              max(0,bounds.top()-24),width,24)
+                p.fillRect(label,QColor(tint))
+                p.setPen(QColor("#10111b"))
+                p.drawText(label, Qt.AlignCenter, text)
+        p.end()
+
+
+def button(title, action, style=""):
+    b = QPushButton(title)
+    b.setObjectName(style)
+    b.setCursor(Qt.PointingHandCursor)
+    b.clicked.connect(action)
+    return b
+
+
+def label(text, style=""):
+    l = QLabel(text)
+    l.setTextFormat(Qt.PlainText)
+    l.setObjectName(style)
+    return l
+
+
+def row(parent, *widgets):
+    line = QHBoxLayout()
+    parent.addLayout(line)
+    for w in widgets:
+        if w is None:
+            line.addStretch()
+        else:
+            line.addWidget(w)
+
+
+class Library(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Breakable Lens   /   Nexus")
+        self.resize(1020,690)
+        self.setMinimumSize(880,615)
+        self.worker = None
+        self.overlay = None
+        self.data = json.loads(DB.read_text(encoding="utf8")) if DB.exists() else {
+            "groups":[{"name":n, "enabled":True, "images":[]} for n in NAMES],
+            "threshold":82, "scales":True}
+        self.groups = self.data["groups"]
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26,22,26,22)
+        root.setSpacing(16)
+        self.status = label("●   IDLE", "pill")
+        row(root,label("Breakable Lens","brand"),label("  /   NEXUS","muted"),None,self.status)
+        self.body = QWidget()
+        root.addWidget(self.body,1)
+        body = QHBoxLayout(self.body)
+        body.setContentsMargins(0,0,0,0)
+        body.setSpacing(16)
+        left,right = QFrame(),QFrame()
+        left.setObjectName("panel")
+        right.setObjectName("panel")
+        left.setFixedWidth(253)
+        body.addWidget(left)
+        body.addWidget(right,1)
+        sidebar,content = QVBoxLayout(left),QVBoxLayout(right)
+        for layout in (sidebar,content):
+            layout.setContentsMargins(16,16,16,16)
+            layout.setSpacing(12)
+        sidebar.addWidget(label("BREAKABLES","muted"))
+        self.list = QListWidget()
+        sidebar.addWidget(self.list)
+        sidebar.addWidget(button("+   New breakable",self.add_group))
+        self.title = label("","heading")
+        row(content,self.title,None,button("Rename",self.rename),button("Delete",self.delete_group))
+        self.enabled = QCheckBox("Include in scan")
+        self.enabled.toggled.connect(self.set_enabled)
+        self.total = label("","muted")
+        row(content,self.enabled,None,self.total)
+        self.gallery = QListWidget()
+        self.gallery.setViewMode(QListView.IconMode)
+        self.gallery.setResizeMode(QListView.Adjust)
+        self.gallery.setMovement(QListView.Static)
+        self.gallery.setIconSize(QSize(116,94))
+        self.gallery.setGridSize(QSize(146,142))
+        self.gallery.setSelectionMode(QListWidget.ExtendedSelection)
+        self.empty = label("Add your first reference\n\nUse a tight PNG or JPG crop of one breakable.\nAdd different angles and distances for better coverage.","empty")
+        self.empty.setAlignment(Qt.AlignCenter)
+        content.addWidget(self.gallery,1)
+        content.addWidget(self.empty,1)
+        self.remove = button("Remove selected",self.remove_images)
+        self.gallery.itemSelectionChanged.connect(lambda: self.remove.setEnabled(bool(self.gallery.selectedItems())))
+        row(content,button("+   Add images",self.import_images,"accent"),self.remove,None)
+        self.options = QWidget()
+        controls = QVBoxLayout(self.options)
+        controls.setContentsMargins(0,0,0,0)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(50,99)
+        self.slider.setValue(self.data["threshold"])
+        self.slider.setFixedWidth(165)
+        self.percent = label(str(self.slider.value())+"%","score")
+        self.slider.valueChanged.connect(lambda v:self.percent.setText(f"{v}%"))
+        self.slider.sliderReleased.connect(self.save)
+        self.multi = QCheckBox("Multiple sizes")
+        self.multi.setChecked(self.data["scales"])
+        self.multi.toggled.connect(self.save)
+        row(controls,label("Minimum match"),self.slider,self.percent,None,self.multi)
+        self.action = button("START",self.toggle,"start")
+        self.action.setFixedSize(152,50)
+        row(root,self.options,None,self.action)
+        root.addWidget(label("Primary display only    •    F8 stops scanning    •    Match scores measure visual similarity    •    Local processing","muted"))
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.check_stop)
+        self.list.currentRowChanged.connect(self.refresh)
+        self.rebuild(0)
+
+    @property
+    def group(self):
+        return self.groups[self.list.currentRow()]
+
+    def rebuild(self,index):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for i,g in enumerate(self.groups):
+            item = QListWidgetItem(("●   " if g["enabled"] else "○   ")+g["name"]+"   "+str(len(g["images"])))
+            item.setForeground(QColor(COLORS[i%len(COLORS)] if g["enabled"] else "#83859b"))
+            self.list.addItem(item)
+        self.list.setCurrentRow(index)
+        self.list.blockSignals(False)
+        self.refresh()
+
+    def refresh(self):
+        g = self.group
+        self.title.setText(g["name"])
+        self.enabled.blockSignals(True)
+        self.enabled.setChecked(g["enabled"])
+        self.enabled.blockSignals(False)
+        self.gallery.clear()
+        for i,path in enumerate(g["images"]):
+            pix = QPixmap(str(HOME/path))
+            self.gallery.addItem(QListWidgetItem(QIcon(pix), f"Reference {i+1:02}" if not pix.isNull() else "Missing image"))
+        self.empty.setVisible(not g["images"])
+        self.gallery.setVisible(bool(g["images"]))
+        self.remove.setEnabled(False)
+        n = sum(len(v["images"]) for v in self.groups if v["enabled"])
+        self.total.setText(f"{n} images enabled across library")
+
+    def save(self):
+        self.data.update(threshold=self.slider.value(),scales=self.multi.isChecked())
+        temp = DB.with_suffix(".tmp")
+        temp.write_text(json.dumps(self.data, indent=2),encoding="utf8")
+        temp.replace(DB)
+
+    def update_list(self):
+        self.save()
+        self.rebuild(self.list.currentRow())
+
+    def set_enabled(self,value):
+        self.group["enabled"] = value
+        self.update_list()
+
+    def ask_name(self,initial=""):
+        text,ok = QInputDialog.getText(self,"Breakable","Name (up to 24 characters)",text=initial)
+        text = text.strip()
+        if not ok:
+            return
+        if not 1 <= len(text) <= 24 or any(g["name"].casefold()==text.casefold() and g["name"]!=initial for g in self.groups):
+            QMessageBox.warning(self,"Name","Use a unique name of 1 to 24 characters.")
+            return
+        return text
+
+    def add_group(self):
+        name = self.ask_name()
+        if name:
+            self.groups.append(dict(name=name,enabled=True,images=[]))
+            self.save()
+            self.rebuild(len(self.groups)-1)
+
+    def rename(self):
+        name = self.ask_name(self.group["name"])
+        if name:
+            self.group["name"] = name
+            self.update_list()
+
+    def delete_group(self):
+        if len(self.groups)==1:
+            QMessageBox.information(self,"Library","Keep at least one category.")
+            return
+        if QMessageBox.question(self,"Remove category","Remove this category and its references from Lens? Original images are kept.") == QMessageBox.Yes:
+            self.groups.pop(self.list.currentRow())
+            self.save()
+            self.rebuild(0)
+            self.cleanup()
+
+    def cleanup(self):
+        used = {path for g in self.groups for path in g["images"]}
+        for path in HOME.glob("ref-*.png"):
+            if len(path.stem)==68 and path.name not in used:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+
+    def remove_images(self):
+        indexes = [self.gallery.row(it) for it in self.gallery.selectedItems()]
+        if indexes and QMessageBox.question(self,"References",f"Remove {len(indexes)} references from Lens? Original images are kept.")==QMessageBox.Yes:
+            for i in sorted(indexes,reverse=True):
+                self.group["images"].pop(i)
+            self.update_list()
+            self.cleanup()
+
+    def import_images(self):
+        paths,_ = QFileDialog.getOpenFileNames(self,"Choose cropped references","","Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+        errors = []
+        for path in paths:
+            try:
+                image = read_image(path)
+                if max(image.shape[:2]) > 1200:
+                    raise ValueError("Crop to one object, up to 1200 px per side.")
+                data = cv.imencode(".png",image)[1].tobytes()
+                name = "ref-"+hashlib.sha256(data).hexdigest()+".png"
+                (HOME/name).write_bytes(data)
+                if name not in self.group["images"]:
+                    self.group["images"].append(name)
+            except Exception as exc:
+                errors.append(Path(path).name+" — "+str(exc))
+        self.update_list()
+        if errors:
+            QMessageBox.warning(self,"Skipped images","\n".join(errors[:6]))
+
+
+    def check_stop(self):
+        if USER.GetAsyncKeyState(0x77) & 0x8000:
+            self.stop()
+
+    def toggle(self):
+        if self.worker:
+            self.stop()
+            return
+        refs = [(g["name"],COLORS[i%len(COLORS)],HOME/path)
+                for i,g in enumerate(self.groups) if g["enabled"] for path in g["images"]]
+        if not refs:
+            QMessageBox.information(self,"References needed","Add at least one image to an enabled breakable first.")
+            return
+        self.save()
+        self.overlay = Overlay()
+        self.overlay.show()
+        if sys.getwindowsversion().build < 19041 or not USER.SetWindowDisplayAffinity(int(self.overlay.winId()),0x11):
+            self.overlay.close()
+            self.overlay = None
+            QMessageBox.warning(self,"Display unavailable","Windows could not exclude the overlay from capture. Use Windows 10 version 2004 or newer with desktop composition enabled.")
+            return
+        self.body.setEnabled(False)
+        self.options.setEnabled(False)
+        self.action.setText("STOP   /   F8")
+        self.status.setText("●   SCANNING")
+        self.error = ""
+        self.worker = Detector(refs,self.slider.value()/100,self.multi.isChecked())
+        self.worker.results.connect(self.draw)
+        self.worker.failed.connect(self.record_error)
+        self.worker.finished.connect(self.finished)
+        self.showMinimized()
+        self.timer.start(35)
+        self.worker.start()
+
+    def draw(self,frame):
+        if self.overlay and self.worker and not self.worker.isInterruptionRequested():
+            self.overlay.frame = frame
+            self.overlay.update()
+
+    def record_error(self,message):
+        self.error = message
+
+    def stop(self):
+        self.timer.stop()
+        if self.worker:
+            self.worker.requestInterruption()
+            self.overlay.hide()
+
+    def finished(self):
+        self.timer.stop()
+        self.overlay.close()
+        self.overlay.deleteLater()
+        self.overlay = None
+        self.worker.deleteLater()
+        self.worker = None
+        self.status.setText("●   IDLE")
+        self.body.setEnabled(True)
+        self.options.setEnabled(True)
+        self.action.setText("START")
+        self.showNormal()
+        self.raise_()
+        if self.error:
+            QMessageBox.warning(self,"Scanning stopped",self.error)
+
+    def closeEvent(self,event):
+        if self.worker:
+            self.stop()
+            self.worker.wait()
+            self.overlay.close()
+        self.save()
+        event.accept()
+
+
+STYLE = """
+QWidget { background:#0e1019;color:#f5f4ff;font: 10pt 'Segoe UI'; }
+QFrame#panel { background:#171925;border:1px solid #2a2c3f;border-radius:16px; }
+QLabel,QCheckBox {background:transparent;}
+QLabel#brand {font: bold 21pt 'Segoe UI';}
+QLabel#heading {font:bold 14pt 'Segoe UI';}
+QLabel#muted {color:#a4a7bf;font: 9pt 'Segoe UI';}
+QLabel#pill,QLabel#score {color:#bca8ff;font-weight:bold;background:#282042;border-radius:9px;padding:7px 12px;}
+QLabel#empty {color:#aaaec8;border:1px dashed #474064;border-radius:14px;background:#131521;}
+QPushButton {background:#292b40;color:#e5e4f6;padding:9px 15px;border:0;border-radius:9px;font-weight:600;}
+QPushButton:hover {background:#3b3b55;}
+QPushButton:disabled {color:#77798e;background:#222437;}
+QPushButton#accent,QPushButton#start {background:#7952ec;color:white;}
+QPushButton#start {font:bold 12pt 'Segoe UI';}
+QPushButton#accent:hover,QPushButton#start:hover {background:#916cff;}
+QListWidget {border:0;background:transparent;outline:none;}
+QListWidget::item {padding:9px 6px;margin:2px;border-radius:7px;}
+QListWidget::item:hover {background:#222639;}
+QListWidget::item:selected {background:#382e5a;color:white;}
+QCheckBox {spacing:8px;}
+QCheckBox::indicator {width:16px;height:16px;background:#24263a;border:1px solid #515574;border-radius:5px;}
+QCheckBox::indicator:checked {background:#a18aff;border:3px solid #6046b9;width:12px;height:12px;}
+QSlider::groove:horizontal {height:5px;background:#34364d;border-radius:2px;}
+QSlider::sub-page:horizontal {background:#8965ff;}
+QSlider::handle:horizontal {width:16px;margin:-6px 0;background:#c0abff;border-radius:8px;}
+QLineEdit {padding:8px;background:#25273a;}
+"""
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    try:
+        HOME.mkdir(parents=True,exist_ok=True)
+        lock = QLockFile(str(HOME / "lens.lock"))
+        if not lock.tryLock():
+            QMessageBox.information(None,"Breakable Lens","The library is already open or unavailable.")
+            sys.exit(1)
+        library = Library()
+        library.show()
+    except Exception as exc:
+        QMessageBox.critical(None,"Cannot open library",str(exc))
+        sys.exit(1)
+    sys.exit(app.exec())
+

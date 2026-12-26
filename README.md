@@ -18,3 +18,9 @@ Use Windows x64 with Node 24, Rust stable MSVC, Visual Studio C++ build tools an
 - Run `npm run desktop` to build `src-tauri/target/release/nexus.exe`.
 
 The web preview hides the native title bar buttons. The Windows executable requires WebView2.
+
+## Breakable Lens
+
+[Download Breakable Lens for Windows x64](https://github.com/fynnIol/psxc/raw/refs/heads/main/downloads/BreakableLens.exe) · [Setup and source](BreakableLens)
+
+Separate, untested screen overlay. Import cropped references and select START to label visible matches. F8 stops scanning. No images are bundled.
