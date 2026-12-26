@@ -386,7 +386,7 @@ if __name__ == "__main__":
     try:
         HOME.mkdir(parents=True,exist_ok=True)
         lock = QLockFile(str(HOME / "lens.lock"))
-        if not lock.tryLock():
+        if not lock.tryLock(0):
             QMessageBox.information(None,"Breakable Lens","The library is already open or unavailable.")
             sys.exit(1)
         library = Library()
