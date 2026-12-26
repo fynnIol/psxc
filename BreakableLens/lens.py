@@ -9,13 +9,37 @@ from PySide6.QtCore import Qt, QSize, QTimer, QRect, QLockFile
 from PySide6.QtGui import QColor, QPainter, QPen, QIcon, QPixmap, QFont
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
-    QFileDialog, QSlider, QCheckBox, QFrame)
+    QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup)
 from vision import Detector, read_image, cv
 
 HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
 DB = HOME / "library.json"
 COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
 NAMES = ["Coins", "Coin stacks", "Diamonds", "Presents", "Safes", "Vaults", "Chests", "Lucky blocks"]
+WORLDS = ("General", "Tech World", "Fantasy World")
+
+
+def new_world(world):
+    prefix = world.split()[0]
+    names = NAMES if world == "General" else [
+        f"{prefix} coins", f"{prefix} coin stacks", "Diamonds", "Presents",
+        "Safes", "Vaults", "Chests", "Giant chests"
+    ]
+    return {"groups": [{"name": name, "enabled": True, "images": []} for name in names],
+            "threshold": 82, "scales": True}
+
+
+def load_library():
+    saved = json.loads(DB.read_text(encoding="utf8")) if DB.exists() else {}
+    if "worlds" not in saved:
+        worlds = {name: new_world(name) for name in WORLDS}
+        if "groups" in saved:
+            backup = HOME / "library-before-worlds.json"
+            if not backup.exists():
+                backup.write_bytes(DB.read_bytes())
+            worlds["General"] = saved
+        saved = {"active": "General", "worlds": worlds}
+    return saved
 USER = ctypes.WinDLL("user32", use_last_error=True)
 USER.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint]
 USER.GetAsyncKeyState.restype = ctypes.c_short
@@ -23,9 +47,10 @@ Flag = Qt.WindowType
 
 
 class Overlay(QWidget):
-    def __init__(self):
+    def __init__(self, world):
         super().__init__(None, Flag.FramelessWindowHint | Flag.Tool | Flag.WindowStaysOnTopHint |
                         Flag.WindowTransparentForInput | Flag.WindowDoesNotAcceptFocus)
+        self.world = world
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setGeometry(QApplication.primaryScreen().geometry())
@@ -37,7 +62,8 @@ class Overlay(QWidget):
         p.setFont(QFont("Segoe UI", 10, QFont.DemiBold))
         fm = p.fontMetrics()
         count = len(self.frame[1]) if self.frame else 0
-        status = f"  LENS   •   {count} matches    /    F8  Stop  " if self.frame else "  LENS   •   Scanning    /    F8  Stop  "
+        info = f"{count} matches" if self.frame else "Scanning"
+        status = f"  LENS   •   {self.world}   /   {info}   /   F8  Stop  "
         rect = QRect(15, 14, fm.horizontalAdvance(status)+12, 30)
         p.fillRect(rect, QColor("#171529"))
         p.setPen(QColor("#d6caff"))
@@ -92,15 +118,31 @@ class Library(QWidget):
         self.setMinimumSize(880,615)
         self.worker = None
         self.overlay = None
-        self.data = json.loads(DB.read_text(encoding="utf8")) if DB.exists() else {
-            "groups":[{"name":n, "enabled":True, "images":[]} for n in NAMES],
-            "threshold":82, "scales":True}
+        self.library = load_library()
+        self.data = self.library["worlds"][self.library["active"]]
         self.groups = self.data["groups"]
         root = QVBoxLayout(self)
         root.setContentsMargins(26,22,26,22)
         root.setSpacing(16)
         self.status = label("●   IDLE", "pill")
         row(root,label("Breakable Lens","brand"),label("  /   NEXUS","muted"),None,self.status)
+        self.world_bar = QWidget()
+        tabs = QHBoxLayout(self.world_bar)
+        tabs.setContentsMargins(0,0,0,0)
+        tabs.addWidget(label("WORLD   ","muted"))
+        self.world_buttons = QButtonGroup(self)
+        for name in WORLDS:
+            tab = QPushButton(name)
+            tab.setCheckable(True)
+            tab.setCursor(Qt.PointingHandCursor)
+            self.world_buttons.addButton(tab)
+            tab.setChecked(name == self.library["active"])
+            tabs.addWidget(tab)
+        self.world_buttons.buttonClicked.connect(self.change_world)
+        tabs.addStretch()
+        self.copy_button = button("Copy references to…",self.copy_refs)
+        tabs.addWidget(self.copy_button)
+        root.addWidget(self.world_bar)
         self.body = QWidget()
         root.addWidget(self.body,1)
         body = QHBoxLayout(self.body)
@@ -163,6 +205,39 @@ class Library(QWidget):
         self.list.currentRowChanged.connect(self.refresh)
         self.rebuild(0)
 
+    def change_world(self, tab):
+        name = tab.text()
+        if self.worker or name == self.library["active"]:
+            return
+        self.data.update(threshold=self.slider.value(), scales=self.multi.isChecked())
+        self.library["active"] = name
+        self.data = self.library["worlds"][name]
+        self.groups = self.data["groups"]
+        self.slider.setValue(self.data["threshold"])
+        self.multi.blockSignals(True)
+        self.multi.setChecked(self.data["scales"])
+        self.multi.blockSignals(False)
+        self.rebuild(0)
+        self.save()
+
+    def copy_refs(self):
+        selected = self.gallery.selectedItems()
+        images = [self.group["images"][self.gallery.row(it)] for it in selected] if selected else self.group["images"]
+        options = [w for w in WORLDS if w != self.library["active"]]
+        world, ok = QInputDialog.getItem(self, "Copy references", f"Copy {len(images)} images to which world?", options, 0, False)
+        if not ok:
+            return
+        targets = self.library["worlds"][world]["groups"]
+        names = [g["name"] for g in targets]
+        index = min(self.list.currentRow(), len(names)-1)
+        category, ok = QInputDialog.getItem(self, world, "Destination category", names, index, False)
+        if ok:
+            dest = targets[names.index(category)]["images"]
+            before = len(dest)
+            dest.extend(path for path in images if path not in dest)
+            self.save()
+            QMessageBox.information(self, "References", f"Added {len(dest)-before} images to {world} / {category}. Duplicates skipped.")
+
     @property
     def group(self):
         return self.groups[self.list.currentRow()]
@@ -192,12 +267,14 @@ class Library(QWidget):
         self.gallery.setVisible(bool(g["images"]))
         self.remove.setEnabled(False)
         n = sum(len(v["images"]) for v in self.groups if v["enabled"])
-        self.total.setText(f"{n} images enabled across library")
+        self.total.setText(f"{n} images enabled in {self.library['active']}")
+        self.copy_button.setEnabled(bool(g["images"]))
+        self.copy_button.setToolTip("Copy selected images, or all images in this category if none are selected.")
 
     def save(self):
         self.data.update(threshold=self.slider.value(),scales=self.multi.isChecked())
         temp = DB.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.data, indent=2),encoding="utf8")
+        temp.write_text(json.dumps(self.library, indent=2),encoding="utf8")
         temp.replace(DB)
 
     def update_list(self):
@@ -242,7 +319,8 @@ class Library(QWidget):
             self.cleanup()
 
     def cleanup(self):
-        used = {path for g in self.groups for path in g["images"]}
+        used = {path for world in self.library["worlds"].values()
+                for g in world["groups"] for path in g["images"]}
         for path in HOME.glob("ref-*.png"):
             if len(path.stem)==68 and path.name not in used:
                 try:
@@ -292,7 +370,7 @@ class Library(QWidget):
             QMessageBox.information(self,"References needed","Add at least one image to an enabled breakable first.")
             return
         self.save()
-        self.overlay = Overlay()
+        self.overlay = Overlay(self.library["active"])
         self.overlay.show()
         if sys.getwindowsversion().build < 19041 or not USER.SetWindowDisplayAffinity(int(self.overlay.winId()),0x11):
             self.overlay.close()
@@ -300,6 +378,7 @@ class Library(QWidget):
             QMessageBox.warning(self,"Display unavailable","Windows could not exclude the overlay from capture. Use Windows 10 version 2004 or newer with desktop composition enabled.")
             return
         self.body.setEnabled(False)
+        self.world_bar.setEnabled(False)
         self.options.setEnabled(False)
         self.action.setText("STOP   /   F8")
         self.status.setText("●   SCANNING")
@@ -335,6 +414,7 @@ class Library(QWidget):
         self.worker = None
         self.status.setText("●   IDLE")
         self.body.setEnabled(True)
+        self.world_bar.setEnabled(True)
         self.options.setEnabled(True)
         self.action.setText("START")
         self.showNormal()
@@ -362,6 +442,7 @@ QLabel#pill,QLabel#score {color:#bca8ff;font-weight:bold;background:#282042;bord
 QLabel#empty {color:#aaaec8;border:1px dashed #474064;border-radius:14px;background:#131521;}
 QPushButton {background:#292b40;color:#e5e4f6;padding:9px 15px;border:0;border-radius:9px;font-weight:600;}
 QPushButton:hover {background:#3b3b55;}
+QPushButton:checked {background:#7046d6;color:white;}
 QPushButton:disabled {color:#77798e;background:#222437;}
 QPushButton#accent,QPushButton#start {background:#7952ec;color:white;}
 QPushButton#start {font:bold 12pt 'Segoe UI';}

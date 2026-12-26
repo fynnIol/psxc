@@ -2,6 +2,14 @@
 
 Standalone Windows x64 companion to Nexus. This build has not been run or tested.
 
+## Choose a world
+
+Select **General**, **Tech World** or **Fantasy World** before adding images. Each world keeps its own categories, references, enabled switches, minimum match and size setting. START scans only the selected world. Its name appears on the overlay. Stop scanning with F8 before changing worlds.
+
+Your previous library opens under **General**. The first upgrade saves the previous category and settings file as `library-before-worlds.json`. This backup contains metadata only. The two new worlds start with empty reference slots.
+
+To reuse images, select them in the gallery and click **Copy references to…**. Pick a world and a destination category. With no selection, the whole current category is copied. Removing a reference from one world preserves copies used elsewhere.
+
 ## Set up a library
 
 1. Choose a category or add a breakable with the name you want on screen. The eight starter categories are editable examples. No reference images are bundled.

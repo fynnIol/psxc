@@ -23,4 +23,4 @@ The web preview hides the native title bar buttons. The Windows executable requi
 
 [Download Breakable Lens for Windows x64](https://github.com/fynnIol/psxc/raw/refs/heads/main/downloads/BreakableLens.exe) · [Setup and source](BreakableLens)
 
-Separate, untested screen overlay. Import cropped references and select START to label visible matches. F8 stops scanning. No images are bundled.
+Separate, untested screen overlay. Choose General, Tech World or Fantasy World, import cropped references and select START to label visible matches in that library. F8 stops scanning. No images are bundled.
