@@ -2,11 +2,13 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QTimer, QRect, QLockFile
-from PySide6.QtGui import QColor, QPainter, QPen, QIcon, QPixmap, QFont
+from PySide6.QtGui import QColor, QPainter, QPen, QIcon, QPixmap, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
     QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup)
@@ -14,6 +16,7 @@ from vision import Detector, read_image, cv
 
 HOME = Path(os.environ["LOCALAPPDATA"]) / "BreakableLens"
 DB = HOME / "library.json"
+SNIPS = HOME / "Snips"
 COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
 NAMES = ["Coins", "Coin stacks", "Diamonds", "Presents", "Safes", "Vaults", "Chests", "Lucky blocks"]
 WORLDS = ("General", "Tech World", "Fantasy World")
@@ -181,7 +184,13 @@ class Library(QWidget):
         content.addWidget(self.empty,1)
         self.remove = button("Remove selected",self.remove_images)
         self.gallery.itemSelectionChanged.connect(lambda: self.remove.setEnabled(bool(self.gallery.selectedItems())))
-        row(content,button("+   Add images",self.import_images,"accent"),self.remove,None)
+        self.paste_key = QShortcut(QKeySequence("Ctrl+V"), self)
+        self.paste_key.activated.connect(self.paste_snip)
+        row(content,button("+ Add images",self.import_images),
+            button("Paste  Ctrl+V",self.paste_snip,"accent"),
+            button("Open folder",self.open_snips),None,self.remove)
+        self.snip_note = label("", "muted")
+        content.addWidget(self.snip_note)
         self.options = QWidget()
         controls = QVBoxLayout(self.options)
         controls.setContentsMargins(0,0,0,0)
@@ -255,6 +264,7 @@ class Library(QWidget):
 
     def refresh(self):
         g = self.group
+        self.snip_note.setText("Paste a snip with Ctrl+V to save a PNG and add a reference.")
         self.title.setText(g["name"])
         self.enabled.blockSignals(True)
         self.enabled.setChecked(g["enabled"])
@@ -336,17 +346,65 @@ class Library(QWidget):
             self.update_list()
             self.cleanup()
 
+    def open_snips(self):
+        try:
+            SNIPS.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(SNIPS))
+        except OSError as exc:
+            QMessageBox.warning(self, "Cannot open folder", str(exc))
+
+    def paste_snip(self):
+        if self.worker or QApplication.activeWindow() != self:
+            return
+        image = QApplication.clipboard().image()
+        if image.isNull():
+            self.snip_note.setText("No image on the clipboard. Use Win+Shift+S, then paste here.")
+            return
+        world = self.library["active"]
+        category = re.sub(r"[^\w .-]", "_", self.group["name"]).strip(" .") or "Reference"
+        stamp = datetime.now().strftime("%Y-%m-%d %H-%M-%S-%f")
+        path = SNIPS / world / f"{category} - {stamp}.png"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not image.save(str(path), "PNG"):
+                raise OSError(f"Could not write {path}")
+        except OSError as exc:
+            QMessageBox.warning(self, "Cannot save snip", str(exc))
+            return
+        try:
+            name = self.store_reference(path)
+            added = name not in self.group["images"]
+            if added:
+                self.group["images"].append(name)
+                try:
+                    self.update_list()
+                except OSError:
+                    self.group["images"].remove(name)
+                    raise
+            self.gallery.setCurrentRow(self.group["images"].index(name))
+            self.gallery.scrollToItem(self.gallery.currentItem())
+            result = "Reference added" if added else "Already in this category"
+            self.snip_note.setText(f"{result}  •  PNG saved in Snips / {world}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Snip saved, reference skipped",
+                                f"Saved the original to {path}\n\n{exc}")
+
+    @staticmethod
+    def store_reference(path):
+        image = read_image(path)
+        if max(image.shape[:2]) > 1200:
+            raise ValueError("Crop to one object, up to 1200 px per side.")
+        data = cv.imencode(".png",image)[1].tobytes()
+        name = "ref-"+hashlib.sha256(data).hexdigest()+".png"
+        (HOME/name).write_bytes(data)
+        return name
+
     def import_images(self):
         paths,_ = QFileDialog.getOpenFileNames(self,"Choose cropped references","","Images (*.png *.jpg *.jpeg *.bmp *.webp)")
         errors = []
         for path in paths:
             try:
-                image = read_image(path)
-                if max(image.shape[:2]) > 1200:
-                    raise ValueError("Crop to one object, up to 1200 px per side.")
-                data = cv.imencode(".png",image)[1].tobytes()
-                name = "ref-"+hashlib.sha256(data).hexdigest()+".png"
-                (HOME/name).write_bytes(data)
+                name = self.store_reference(path)
                 if name not in self.group["images"]:
                     self.group["images"].append(name)
             except Exception as exc:

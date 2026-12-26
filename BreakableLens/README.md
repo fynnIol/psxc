@@ -10,6 +10,14 @@ Your previous library opens under **General**. The first upgrade saves the previ
 
 To reuse images, select them in the gallery and click **Copy references to…**. Pick a world and a destination category. With no selection, the whole current category is copied. Removing a reference from one world preserves copies used elsewhere.
 
+## Paste from Snipping Tool
+
+Choose the world and category, then press **Win+Shift+S** and snip one breakable. Return to the Lens window and press **Ctrl+V** or click **Paste**. Stop scanning first with F8. Lens reads the clipboard only on paste.
+
+Each paste saves a separate PNG under `%LOCALAPPDATA%\BreakableLens\Snips\<world>`, named with the category and time. **Open folder** opens the Snips directory. Removing references does not erase these PNGs. Duplicate pastes save new PNGs but do not add duplicate entries to the category.
+
+If the crop is too small, too large or lacks detail, the original PNG is still saved. For a usable reference, keep each side between 14 and 1200 pixels and crop closely around the object.
+
 ## Set up a library
 
 1. Choose a category or add a breakable with the name you want on screen. The eight starter categories are editable examples. No reference images are bundled.
