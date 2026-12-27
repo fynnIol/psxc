@@ -1,6 +1,6 @@
 {
   "productName": "PSXC",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "identifier": "app.nexus.psxpreview",
   "build": { "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
   "app": {

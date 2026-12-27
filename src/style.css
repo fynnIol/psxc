@@ -742,3 +742,31 @@ article > section p {
     transition: none !important;
   }
 }
+.farm-action {
+  margin-left: auto;
+}
+.farm-action button {
+  min-width: 100px;
+  justify-content: center;
+}
+.season .session-status {
+  margin: 18px 0 0;
+  color: #c2ddff;
+}
+.hero .session-status {
+  max-width: 55%;
+  min-height: 20px;
+}
+.farm-title {
+  font-size: clamp(23px, 2.3vw, 33px);
+  max-width: 58%;
+  line-height: 1.16;
+}
+@media (max-width: 1020px) {
+  .farm-title {
+    max-width: 54%;
+  }
+  .panels .feature {
+    font-size: 12px;
+  }
+}

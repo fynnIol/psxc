@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Snowflake,
   CandyCane,
@@ -14,8 +14,8 @@ import {
   Minus,
   X,
   Timer,
-  Repeat2,
-  MousePointerClick,
+  BellRing,
+  MapPin,
   ChevronRight,
   Pickaxe,
   Egg,
@@ -24,7 +24,7 @@ import {
   CheckCircle2,
   Plus,
   Check,
-  FlaskConical,
+  ShieldCheck,
 } from "lucide-react";
 import "@fontsource/inter/latin-500.css";
 import "@fontsource/inter/latin-600.css";
@@ -52,6 +52,20 @@ const initial = {
   ],
   motion: true,
 };
+type Session = {
+  running: boolean;
+  message: string;
+  events: string[];
+  alerts: number;
+  visits: number;
+};
+const idle: Session = {
+  running: false,
+  message: "",
+  events: [],
+  alerts: 0,
+  visits: 0,
+};
 const format = (n: number) =>
   [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
     .map((i) => String(i).padStart(2, "0"))
@@ -60,7 +74,8 @@ function App() {
   const [prefs, set] = useState<typeof initial>(
     () =>
       JSON.parse(
-        localStorage.getItem("psxc-preview") ??
+        localStorage.getItem("psxc") ??
+          localStorage.getItem("psxc-preview") ??
           localStorage.getItem("nexus-preview") ??
           "null",
       ) || initial,
@@ -69,33 +84,86 @@ function App() {
     [start, run] = useState(0),
     [seconds, tick] = useState(0),
     [name, type] = useState("");
-  const [events, log] = useState<string[]>(["Preview loaded"]);
+  const [session, status] = useState<Session>(idle);
+  const [busy, setBusy] = useState(false);
   const [expanded, expand] = useState(false);
   const active = prefs.profiles[prefs.selected];
-  const count = active.enabled.filter(Boolean).length;
-  function note(s: string) {
-    log((old) => [s, ...old].slice(0, 100));
-  }
-  function toggle() {
-    if (start) {
+  const events = session.events.length
+    ? session.events
+    : ["Ready for a Christmas session"];
+  async function toggle() {
+    if (!win || busy) return;
+    setBusy(true);
+    try {
+      if (start) {
+        await invoke("stop_farm");
+      } else {
+        await invoke("start_farm");
+        tick(0);
+        status({
+          ...idle,
+          running: true,
+          message: "Switch to Roblox within 20 seconds",
+        });
+        run(Date.now());
+        await win.minimize();
+      }
+    } catch (error) {
+      await invoke("stop_farm").catch(() => {});
+      status({ ...idle, message: String(error), events: [String(error)] });
       run(0);
-      note("Stopped at " + format(seconds));
-    } else if (count) {
-      tick(0);
-      run(Date.now());
-      note("Started " + active.name);
+    } finally {
+      setBusy(false);
     }
   }
+  const control = (
+    <button
+      disabled={!win || busy}
+      className={start ? "stop" : "primary"}
+      onClick={toggle}
+    >
+      {start ? (
+        <>
+          <Square fill="currentColor" /> Stop
+        </>
+      ) : (
+        <>
+          <Play fill="currentColor" /> Start
+        </>
+      )}
+    </button>
+  );
   useEffect(() => {
-    localStorage.setItem("psxc-preview", JSON.stringify(prefs));
+    localStorage.setItem("psxc", JSON.stringify(prefs));
   }, [prefs]);
   useEffect(() => {
     if (!start) return;
-    const id = setInterval(
-      () => tick(Math.floor((Date.now() - start) / 1000)),
-      250,
-    );
-    return () => clearInterval(id);
+    let live = true;
+    let pending = false;
+    const id = setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const value = await invoke<Session>("farm_status");
+        if (!live) return;
+        tick(Math.floor((Date.now() - start) / 1000));
+        status(value);
+        if (!value.running) {
+          run(0);
+          if (win && (await win.isMinimized())) await win.unminimize();
+        }
+      } catch (e) {
+        await invoke("stop_farm").catch(() => {});
+        run(0);
+        status({ ...idle, message: String(e), events: [String(e)] });
+      } finally {
+        pending = false;
+      }
+    }, 300);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
   }, [start]);
   function change(i: number) {
     const enabled = active.enabled.map((v, j) => (j === i ? !v : v));
@@ -105,7 +173,7 @@ function App() {
         j === prefs.selected ? { ...p, enabled } : p,
       ),
     });
-    note(features[i] + (enabled[i] ? " enabled" : " disabled"));
+
     tick(0);
   }
   const featureControl = (i: number) => {
@@ -165,7 +233,7 @@ function App() {
           );
         })}
         <footer>
-          <FlaskConical /> Preview &nbsp; v0.2
+          <ShieldCheck /> PSXC &nbsp; v1.0
         </footer>
       </aside>
       <main>
@@ -210,37 +278,22 @@ function App() {
             {pages[page]}
             <span className={start ? "badge on" : "badge"}>
               <i />
-              {start ? "Simulating" : "Simulation only"}
+              {start ? "Running" : "Idle"}
             </span>
           </h1>
           {page === 0 ? (
             <>
               <div className="hero">
                 <small>
-                  <Activity /> {start ? "RUNNING" : "READY TO PREVIEW"}
+                  <Activity /> {start ? "CHRISTMAS ACTIVE" : "CHRISTMAS"}
                 </small>
-                <h2>Pet Simulator X</h2>
-                <p>
-                  {active.name} &nbsp; · &nbsp; {count} of 3 enabled
+                <h2 className="farm-title">Farm Gingerbread Chests</h2>
+                <p className="session-status" role="status">
+                  {session.message ||
+                    "Open Roblox chat before starting. Press F8 to stop."}
                 </p>
                 <div className="row">
-                  <button
-                    disabled={!count}
-                    className={start ? "stop" : "primary"}
-                    onClick={toggle}
-                  >
-                    {start ? (
-                      <>
-                        <Square fill="currentColor" />
-                        Stop preview
-                      </>
-                    ) : (
-                      <>
-                        <Play fill="currentColor" />
-                        Start preview
-                      </>
-                    )}
-                  </button>
+                  {control}
                   <button onClick={() => go(4)}>
                     <Snowflake />
                     Christmas
@@ -248,21 +301,15 @@ function App() {
                 </div>
               </div>
               <div className="metrics">
-                {[Timer, Repeat2, MousePointerClick].map((Icon, i) => (
+                {[Timer, BellRing, MapPin].map((Icon, i) => (
                   <section key={i}>
                     <b>
                       <Icon />
                     </b>
                     <div>
-                      {["Session time", "Loops", "Actions"][i]}
+                      {["Session time", "Chest alerts", "Zone clicks"][i]}
                       <h3>
-                        {
-                          [
-                            format(seconds),
-                            Math.floor(seconds / 5),
-                            Math.floor(seconds / 5) * count,
-                          ][i]
-                        }
+                        {[format(seconds), session.alerts, session.visits][i]}
                       </h3>
                     </div>
                   </section>
@@ -270,8 +317,19 @@ function App() {
               </div>
               <div className="panels">
                 <section>
-                  <header>Quick controls</header>
-                  {features.map((_, i) => featureControl(i))}
+                  <header>Teleport route</header>
+                  <div className="feature">
+                    <MapPin />
+                    Shop first
+                  </div>
+                  <div className="feature">
+                    <BellRing />
+                    Visible alerts once, then new alerts
+                  </div>
+                  <div className="feature">
+                    <Timer />
+                    0.5 second mouse glide
+                  </div>
                 </section>
                 {history(expanded)}
               </div>
@@ -288,9 +346,9 @@ function App() {
               <p>
                 {
                   [
-                    "Include farming in this profile’s preview.",
-                    "Include egg hatching in this profile’s preview.",
-                    "Include reward claims in this profile’s preview.",
+                    "Saved preference only. Start Gingerbread Chests from Christmas.",
+                    "This preference is saved. Automatic hatching is unavailable.",
+                    "This preference is saved. Automatic claiming is unavailable.",
                   ][page - 1]
                 }
               </p>
@@ -315,14 +373,12 @@ function App() {
                     <CandyCane />
                   </b>
                   <span>Farm Gingerbread Chests</span>
-                  <span className="soon">Coming soon</span>
-                  <button
-                    disabled
-                    role="switch"
-                    aria-checked={false}
-                    aria-label="Farm Gingerbread Chests"
-                  />
+                  <div className="row farm-action">{control}</div>
                 </div>
+                <p role="status" className="session-status">
+                  {session.message ||
+                    "Open Roblox with chat visible. PSXC selects Shop, then visits announced zones."}
+                </p>
               </section>
             </>
           ) : (
@@ -337,7 +393,7 @@ function App() {
                     onClick={() => {
                       set({ ...prefs, selected: i });
                       tick(0);
-                      note("Selected " + p.name);
+
                       go(0);
                     }}
                   >
@@ -359,7 +415,7 @@ function App() {
                         { name: name.trim(), enabled: [true, false, false] },
                       ],
                     });
-                    note("Created " + name.trim());
+
                     type("");
                     tick(0);
                     go(0);
@@ -406,12 +462,9 @@ function App() {
             </>
           )}
           <p className="hint">
-            {start
-              ? "Stop the preview on the dashboard to edit controls. "
-              : ""}
-            {page === 4
-              ? "This option is unavailable in the current preview."
-              : "Simulated counters only. No input is sent to Roblox."}
+            {!win
+              ? "Use the Windows app to start."
+              : "F8 stops • Keep Roblox focused and chat visible. Teleport only. Chest breaking is unavailable."}
           </p>
         </article>
       </main>
