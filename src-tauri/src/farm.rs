@@ -328,6 +328,22 @@ impl Watch {
 }
 fn run(target: (usize, u32), opts: Options) -> Result<()> {
     let ocr = sight::engine()?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let client = loop {
+        check()?;
+        if let Some(candidate) = Game::client(target) {
+            thread::sleep(Duration::from_millis(260));
+            if Game::client(target) == Some(candidate) {
+                break candidate;
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("The Roblox window didn't finish opening.".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    note("Clicking Roblox to focus");
+    client.focus_click(opts.glide, opts.hold)?;
     let until = Instant::now() + Duration::from_secs(5);
     let g = loop {
         check()?;

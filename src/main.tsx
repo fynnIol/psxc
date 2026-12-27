@@ -33,6 +33,7 @@ import "@fontsource/inter/latin-500.css";
 import "@fontsource/inter/latin-600.css";
 import "@fontsource/sora/latin-700.css";
 import "./style.css";
+import aurora from "./aurora.svg";
 import logo from "./logo.svg";
 
 const win = isTauri() ? getCurrentWindow() : null;
@@ -308,14 +309,28 @@ function App({ boot }: { boot: Boot }) {
   }
   const task = (
     <div className="task">
-      <div className="snow">
-        <Snowflake />
-      </div>
-      <div>
-        <small>Christmas</small>
+      <img alt="" className="scene" src={aurora} />
+      <div className="flakes" aria-hidden="true" />
+      <div className="taskContent">
+        <small>
+          <Snowflake />
+          Christmas event
+        </small>
         <h2>Farm Gingerbread Chests</h2>
+        <div className="actions">
+          {control}
+          {page === 0 ? (
+            <button onClick={() => go(4)}>
+              Customize
+              <Settings2 />
+            </button>
+          ) : (
+            <span>
+              <kbd>F8</kbd> Stop
+            </span>
+          )}
+        </div>
       </div>
-      {control}
     </div>
   );
   const plan = (
@@ -333,7 +348,7 @@ function App({ boot }: { boot: Boot }) {
           ))}
           <path
             d="M42 88C95 91 70 28 143 55S213 103 264 34"
-            stroke="#77f7d0"
+            stroke="#d1c6ff"
             strokeDasharray="4 5"
             strokeWidth="2.4"
           />
@@ -343,16 +358,16 @@ function App({ boot }: { boot: Boot }) {
             [264, 34],
           ].map(([x, y], i) => (
             <g key={i}>
-              <circle cx={x} cy={y} r="17" fill="#57f7c3" opacity=".13" />
+              <circle cx={x} cy={y} r="17" fill="#8bddff" opacity=".13" />
               <circle
                 cx={x}
                 cy={y}
                 r="9"
-                fill="#153933"
-                stroke="#87ffdf"
+                fill="#4d37b2"
+                stroke="#94f1ff"
                 strokeWidth="2"
               />
-              <circle cx={x} cy={y} r="3.2" fill="#87ffdf" />
+              <circle cx={x} cy={y} r="3.2" fill="#94f1ff" />
             </g>
           ))}
         </svg>
@@ -360,7 +375,7 @@ function App({ boot }: { boot: Boot }) {
       <header>Teleport route</header>
       <div className="line">
         <Store />
-        Shop first
+        Click Roblox, then visit Shop
       </div>
       <div className="line">
         <MessagesSquare />
@@ -428,7 +443,7 @@ function App({ boot }: { boot: Boot }) {
       <main>
         <div className="title" data-tauri-drag-region="">
           <span data-tauri-drag-region="">
-            Pet Simulator X <i /> PSXC 1.2
+            Pet Simulator X <i /> PSXC 1.3
           </span>
           {win && (
             <>
@@ -447,7 +462,7 @@ function App({ boot }: { boot: Boot }) {
             </>
           )}
         </div>
-        <article key={page}>
+        <article key={page} data-page={page}>
           <div className="heading">
             <h1>{pages[page]}</h1>
             <span className={"badge" + (start ? " on" : "")}>
@@ -666,8 +681,8 @@ function App({ boot }: { boot: Boot }) {
                 "Use the Windows app to start."
               ) : (
                 <>
-                  <kbd>F8</kbd> Stop session <i /> Start hides PSXC and focuses
-                  Roblox. Keep chat open and the cursor unlocked. Teleport only.
+                  <kbd>F8</kbd> Stop session <i /> Start clicks inside Roblox to
+                  focus it. Keep chat visible and the cursor unlocked.
                 </>
               )}
             </p>
@@ -706,7 +721,7 @@ async function initialize() {
   const delay = (ms: number) =>
     new Promise<void>((resolve) => setTimeout(resolve, ms));
   const art = Promise.allSettled(
-    [logo].map((src) => {
+    [logo, aurora].map((src) => {
       const image = new Image();
       image.src = src;
       return image.decode();

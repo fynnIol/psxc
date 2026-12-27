@@ -94,8 +94,16 @@ impl Game {
     }
     pub fn foreground(target: (usize, u32)) -> Option<Self> {
         unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd as usize != target.0 || IsIconic(hwnd) != 0 {
+            if GetForegroundWindow() as usize != target.0 {
+                return None;
+            }
+        }
+        Self::client(target)
+    }
+    pub fn client(target: (usize, u32)) -> Option<Self> {
+        unsafe {
+            let hwnd = target.0 as HWND;
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 return None;
             }
             let pid = Self::player(hwnd)?;
@@ -120,6 +128,51 @@ impl Game {
                 h: r.bottom,
             })
         }
+    }
+    // Only the initial focus click can precede foreground ownership. Verify
+    // the actual visible client point again just before sending button-down.
+    pub fn focus_click(&self, glide: u64, hold: u64) -> Result<()> {
+        let target = (self.hwnd as usize, self.pid);
+        let prior = unsafe { GetForegroundWindow() };
+        let visible = |(x, y): Pos| unsafe {
+            let pt = POINT {
+                x: self.x + x,
+                y: self.y + y,
+            };
+            GetAncestor(WindowFromPoint(pt), GA_ROOT) == self.hwnd
+        };
+        let at = [(80, 42), (77, 55), (68, 32), (55, 58)]
+            .into_iter()
+            .map(|(x, y)| (self.w * x / 100, self.h * y / 100))
+            .find(|at| visible(*at))
+            .ok_or("Roblox is covered. Make the game visible and try again.")?;
+        let verify = || {
+            check()?;
+            unsafe {
+                let fg = GetForegroundWindow();
+                if (fg != prior && fg != self.hwnd) || IsIconic(self.hwnd) != 0 || !visible(at) {
+                    return Err("Focus target changed. No click sent.".into());
+                }
+            }
+            Ok(())
+        };
+        self.move_to(at, glide, verify)?;
+        for _ in 0..7 {
+            verify()?;
+            sleep(Duration::from_millis(10))
+        }
+        if Self::client(target) != Some(*self) {
+            return Err("Roblox moved before the focus click.".into());
+        }
+        self.verify_point(at)?;
+        verify()?;
+        Self::input(MOUSEEVENTF_LEFTDOWN, 0)?;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(hold) && check().is_ok() {
+            sleep(Duration::from_millis(6))
+        }
+        Self::release()?;
+        check()
     }
     pub fn guard(&self) -> Result<()> {
         check()?;
@@ -208,8 +261,12 @@ impl Game {
         Ok(Frame { w, h, pixels })
     }
 
-    pub fn glide(&self, (x, y): Pos, ms: u64) -> Result<()> {
-        self.guard()?;
+    pub fn glide(&self, at: Pos, ms: u64) -> Result<()> {
+        self.move_to(at, ms, || self.guard())?;
+        self.wait(115)
+    }
+    fn move_to(&self, (x, y): Pos, ms: u64, verify: impl Fn() -> Result<()>) -> Result<()> {
+        verify()?;
         if x < 0 || x >= self.w || y < 0 || y >= self.h {
             return Err("Target outside Roblox.".into());
         }
@@ -226,7 +283,7 @@ impl Game {
             ms
         };
         loop {
-            self.guard()?;
+            verify()?;
             let t = (begin.elapsed().as_secs_f64() * 1000.0 / duration as f64).min(1.0);
             let eased = t * t * (3.0 - 2.0 * t);
             let u = p.x + (dx as f64 * eased).round() as i32;
@@ -239,10 +296,13 @@ impl Game {
             }
             sleep(Duration::from_millis(7));
         }
-        self.wait(115)
+        verify()
     }
     fn pointer(&self, at: Pos) -> Result<()> {
         self.guard()?;
+        self.verify_point(at)
+    }
+    fn verify_point(&self, at: Pos) -> Result<()> {
         unsafe {
             let mut p = POINT::default();
             if GetCursorPos(&mut p) == 0
@@ -285,12 +345,15 @@ impl Game {
         self.pointer(at)?;
         Self::input(MOUSEEVENTF_WHEEL, (steps * 120) as u32)
     }
+    fn release() -> Result<()> {
+        Self::input(MOUSEEVENTF_LEFTUP, 0).or_else(|_| Self::input(MOUSEEVENTF_LEFTUP, 0))
+    }
     pub fn click(&self, at: Pos, hold: u64) -> Result<()> {
         self.pointer(at)?;
         Self::input(MOUSEEVENTF_LEFTDOWN, 0)?;
         // Always release a successful press, including when stopped mid-click.
         let result = self.wait(hold);
-        Self::input(MOUSEEVENTF_LEFTUP, 0).or_else(|_| Self::input(MOUSEEVENTF_LEFTUP, 0))?;
+        Self::release()?;
         result
     }
 }
