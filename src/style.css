@@ -476,7 +476,7 @@ aside button {
 aside button:nth-last-of-type(1) {
   margin-top: auto;
 }
-aside button:nth-last-of-type(2) {
+aside button:first-of-type {
   color: #a7edff;
 }
 em,

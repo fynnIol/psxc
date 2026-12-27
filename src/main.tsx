@@ -148,7 +148,8 @@ function App() {
           PSXC
         </strong>
         <small>WORKSPACE</small>
-        {pages.map((s, i) => {
+        {[4, 0, 1, 2, 3, 5].map((i) => {
+          const s = pages[i];
           const Icon = nav[i];
           return (
             <button
