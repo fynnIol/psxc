@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "@tauri-apps/api/core";
 import {
+  Snowflake,
+  CandyCane,
   LayoutGrid,
   Layers,
   Settings2,
@@ -31,8 +33,15 @@ import "./style.css";
 import logo from "./logo.svg";
 
 const win = isTauri() ? getCurrentWindow() : null;
-const nav = [LayoutGrid, Pickaxe, Egg, Blocks, Settings2];
-const pages = ["Dashboard", "Farming", "Hatching", "Misc", "Settings"];
+const nav = [LayoutGrid, Pickaxe, Egg, Blocks, Snowflake, Settings2];
+const pages = [
+  "Dashboard",
+  "Farming",
+  "Hatching",
+  "Misc",
+  "Christmas",
+  "Settings",
+];
 const features = ["Farming", "Egg hatching", "Claim rewards"];
 const icons = [Pickaxe, Egg, Gift];
 const initial = {
@@ -50,7 +59,11 @@ const format = (n: number) =>
 function App() {
   const [prefs, set] = useState<typeof initial>(
     () =>
-      JSON.parse(localStorage.getItem("nexus-preview") || "null") || initial,
+      JSON.parse(
+        localStorage.getItem("psxc-preview") ??
+          localStorage.getItem("nexus-preview") ??
+          "null",
+      ) || initial,
   );
   const [page, go] = useState(0),
     [start, run] = useState(0),
@@ -74,7 +87,7 @@ function App() {
     }
   }
   useEffect(() => {
-    localStorage.setItem("nexus-preview", JSON.stringify(prefs));
+    localStorage.setItem("psxc-preview", JSON.stringify(prefs));
   }, [prefs]);
   useEffect(() => {
     if (!start) return;
@@ -131,8 +144,8 @@ function App() {
     <div className={prefs.motion ? "app" : "app still"}>
       <aside>
         <strong>
-          <img src={logo} />
-          Nexus
+          <img src={logo} alt="" />
+          PSXC
         </strong>
         <small>WORKSPACE</small>
         {pages.map((s, i) => {
@@ -146,17 +159,18 @@ function App() {
             >
               <Icon />
               {s}
+              {s === "Christmas" && <em aria-hidden="true">NEW</em>}
             </button>
           );
         })}
         <footer>
-          <FlaskConical /> Preview &nbsp; v0.1
+          <FlaskConical /> Preview &nbsp; v0.2
         </footer>
       </aside>
       <main>
         <div className="title" data-tauri-drag-region="">
           <span data-tauri-drag-region="">
-            Nexus &nbsp; / &nbsp; Pet Simulator X
+            PSXC &nbsp; / &nbsp; Pet Simulator X
           </span>
           {win && (
             <>
@@ -175,7 +189,22 @@ function App() {
             </>
           )}
         </div>
-        <article>
+        <article
+          key={page}
+          onPointerMove={(event) => {
+            if (
+              !prefs.motion ||
+              window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            )
+              return;
+            const area = event.currentTarget.getBoundingClientRect();
+            event.currentTarget.style.setProperty(
+              "--light",
+              Math.round(((event.clientX - area.left) * 100) / area.width) +
+                "%",
+            );
+          }}
+        >
           <h1>
             {pages[page]}
             <span className={start ? "badge on" : "badge"}>
@@ -211,9 +240,9 @@ function App() {
                       </>
                     )}
                   </button>
-                  <button onClick={() => go(1)}>
-                    <Pickaxe />
-                    Farming
+                  <button onClick={() => go(4)}>
+                    <Snowflake />
+                    Christmas
                   </button>
                 </div>
               </div>
@@ -265,6 +294,36 @@ function App() {
                 }
               </p>
             </section>
+          ) : page === 4 ? (
+            <>
+              <div className="hero winter">
+                <small>
+                  <Snowflake /> CHRISTMAS EVENT
+                </small>
+                <h2>
+                  Gingerbread
+                  <br />
+                  Chests
+                </h2>
+                <p>{active.name}</p>
+              </div>
+              <section className="season">
+                <header>Event farming</header>
+                <div className="feature">
+                  <b>
+                    <CandyCane />
+                  </b>
+                  <span>Farm Gingerbread Chests</span>
+                  <span className="soon">Coming soon</span>
+                  <button
+                    disabled
+                    role="switch"
+                    aria-checked={false}
+                    aria-label="Farm Gingerbread Chests"
+                  />
+                </div>
+              </section>
+            </>
           ) : (
             <>
               <section>
@@ -349,7 +408,9 @@ function App() {
             {start
               ? "Stop the preview on the dashboard to edit controls. "
               : ""}
-            Simulated counters only. No input is sent to Roblox.
+            {page === 4
+              ? "This option is unavailable in the current preview."
+              : "Simulated counters only. No input is sent to Roblox."}
           </p>
         </article>
       </main>

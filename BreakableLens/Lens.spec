@@ -11,5 +11,4 @@ a = Analysis(
 a.binaries = [b for b in a.binaries if 'opencv_videoio_ffmpeg' not in b[0].lower()]
 pyz = PYZ(a.pure)
 exe = EXE(pyz,a.scripts,a.binaries,a.datas,[],name='BreakableLens',
-          console=False,upx=False,icon=str(base.parent/'src-tauri/icons/icon.ico'))
-
+          console=False,upx=False,icon=str(base/'lens.ico'))

@@ -2,5 +2,5 @@
 fn main() {
     tauri::Builder::default()
         .run(tauri::generate_context!())
-        .expect("Nexus startup failed");
+        .expect("PSXC startup failed");
 }

@@ -1,19 +1,19 @@
 {
-  "productName": "Nexus",
-  "version": "0.1.0",
+  "productName": "PSXC",
+  "version": "0.2.0",
   "identifier": "app.nexus.psxpreview",
   "build": { "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
   "app": {
     "windows": [
       {
-        "title": "Nexus",
+        "title": "PSXC",
         "width": 1140,
         "height": 760,
         "minWidth": 960,
         "minHeight": 690,
         "decorations": false,
         "center": true,
-        "backgroundColor": "#0C0D14"
+        "backgroundColor": "#091228"
       }
     ]
   },

@@ -1,1 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="32" fill="#7952fa"/><path d="M24 98V29h16l64 69H83L41 53v45zm63-69h17v50L87 60Z" fill="white"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+ <defs>
+ <linearGradient id="a" x2=".72" y2="1"><stop stop-color="#84fbff"/><stop offset=".42" stop-color="#5795ff"/><stop offset=".8" stop-color="#7353ed"/><stop offset="1" stop-color="#ba8eff"/></linearGradient>
+ <linearGradient id="b" x2="0" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#bdedff"/></linearGradient>
+ </defs>
+ <rect x="3" y="3" width="122" height="122" rx="36" fill="url(#a)" stroke="#c6eaff" stroke-width="3"/>
+ <path d="M7 65V39Q7 7 39 7H90Q111 7 119 26Q96 56 7 65" fill="white" opacity=".19"/>
+ <path fill-rule="evenodd" d="M26 100L41 30H77C116 30 104 81 68 81H51L47 100ZM55 64H70C82 64 86 47 74 47H59Z" fill="url(#b)"/>
+ <path d="M89 73Q92 90 108 92Q92 95 89 111Q86 95 70 92Q86 90 89 73" fill="white"/>
+</svg>
