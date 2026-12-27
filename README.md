@@ -1,6 +1,8 @@
 # PSXC
 
-Windows x64 desktop app for Pet Simulator X. Version 1.0 adds Christmas teleport automation with local English Windows OCR.
+Windows x64 desktop app for Pet Simulator X. Version 1.1 keeps Christmas first in the left sidebar and opens Dashboard with session controls, counters, the teleport route and recent activity. The active profile at the bottom left opens Settings.
+
+The startup screen restores local preferences, preloads artwork and fonts, reads session state and checks for English Windows OCR. Startup does not capture the screen or move the mouse. If the reader is unavailable, the dashboard shows a notice and Start retries initialization. Disable Interface animations in Settings for a shorter startup transition.
 
 [Download PSXC for Windows x64](https://github.com/fynnIol/psxc/raw/refs/heads/main/downloads/PSXC.exe) · [Source ZIP](downloads/PSXC-source.zip) · [SHA-256 checksums](downloads/SHA256SUMS.txt)
 

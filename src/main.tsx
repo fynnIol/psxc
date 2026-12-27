@@ -24,13 +24,21 @@ import {
   CheckCircle2,
   Plus,
   Check,
-  ShieldCheck,
+  Route,
+  ArrowUpRight,
+  Radio,
+  CircleAlert,
+  Store,
+  MessagesSquare,
+  ChevronsUpDown,
 } from "lucide-react";
 import "@fontsource/inter/latin-500.css";
 import "@fontsource/inter/latin-600.css";
 import "@fontsource/sora/latin-700.css";
 import "./style.css";
 import logo from "./logo.svg";
+import chest from "./chest.svg";
+import sky from "./sky.svg";
 
 const win = isTauri() ? getCurrentWindow() : null;
 const nav = [LayoutGrid, Pickaxe, Egg, Blocks, Snowflake, Settings2];
@@ -70,27 +78,69 @@ const format = (n: number) =>
   [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
     .map((i) => String(i).padStart(2, "0"))
     .join(":");
-function App() {
-  const [prefs, set] = useState<typeof initial>(
-    () =>
-      JSON.parse(
-        localStorage.getItem("psxc") ??
-          localStorage.getItem("psxc-preview") ??
-          localStorage.getItem("nexus-preview") ??
-          "null",
-      ) || initial,
-  );
+type Preferences = typeof initial;
+function restore(): Preferences {
+  const raw =
+    localStorage.getItem("psxc") ??
+    localStorage.getItem("psxc-preview") ??
+    localStorage.getItem("nexus-preview");
+  if (!raw) return initial;
+  const data = JSON.parse(raw);
+  if (
+    !data ||
+    !Array.isArray(data.profiles) ||
+    !data.profiles.length ||
+    !data.profiles.every(
+      (item: Preferences["profiles"][number]) =>
+        item && typeof item.name === "string" && Array.isArray(item.enabled),
+    )
+  )
+    throw new Error("Invalid profile");
+  return {
+    ...data,
+    selected:
+      Number.isInteger(data.selected) && data.profiles[data.selected]
+        ? data.selected
+        : 0,
+    motion: data.motion !== false,
+  };
+}
+type Boot = {
+  prefs: Preferences;
+  session: Session;
+  warning: string;
+  writable: boolean;
+};
+function App({ boot }: { boot: Boot }) {
+  const [prefs, set] = useState(boot.prefs);
+  const [warning, warn] = useState(boot.warning);
+  useEffect(() => {
+    const node = document.getElementById("boot");
+    if (!node) return;
+    const root = document.getElementById("root")!;
+    const done = () => {
+      node.remove();
+      root.inert = false;
+    };
+    if (
+      !prefs.motion ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      done();
+      return;
+    }
+    node.classList.add("done");
+    setTimeout(done, 330);
+  }, []);
   const [page, go] = useState(0),
-    [start, run] = useState(0),
+    [start, run] = useState(boot.session.running ? Date.now() : 0),
     [seconds, tick] = useState(0),
     [name, type] = useState("");
-  const [session, status] = useState<Session>(idle);
+  const [session, status] = useState<Session>(boot.session);
   const [busy, setBusy] = useState(false);
   const [expanded, expand] = useState(false);
   const active = prefs.profiles[prefs.selected];
-  const events = session.events.length
-    ? session.events
-    : ["Ready for a Christmas session"];
+  const events = session.events;
   async function toggle() {
     if (!win || busy) return;
     setBusy(true);
@@ -98,6 +148,7 @@ function App() {
       if (start) {
         await invoke("stop_farm");
       } else {
+        if (boot.writable) warn("");
         await invoke("start_farm");
         tick(0);
         status({
@@ -134,7 +185,12 @@ function App() {
     </button>
   );
   useEffect(() => {
-    localStorage.setItem("psxc", JSON.stringify(prefs));
+    if (!boot.writable) return;
+    try {
+      localStorage.setItem("psxc", JSON.stringify(prefs));
+    } catch {
+      warn("Profile changes could not be saved on this PC.");
+    }
   }, [prefs]);
   useEffect(() => {
     if (!start) return;
@@ -192,54 +248,156 @@ function App() {
       </div>
     );
   };
-  const history = (all: boolean) => (
-    <section>
+  const history = (
+    <section className="feed">
       <header>
-        Activity{" "}
-        <button className="link" onClick={() => expand(!all)}>
-          {all ? "Show less" : "View all"} <ChevronRight />
-        </button>
+        <Activity /> Activity
+        {events.length > 4 && (
+          <button className="link" onClick={() => expand(!expanded)}>
+            {expanded ? "Show less" : "View all"}
+            <ChevronRight />
+          </button>
+        )}
       </header>
-      {events.slice(0, all ? 100 : 4).map((s, i) => (
-        <div key={i} className="entry">
-          <CheckCircle2 />
-          {s}
+      {events.length ? (
+        events.slice(0, expanded ? 60 : 4).map((event, i) => (
+          <div className="entry" key={i}>
+            <i />
+            {event}
+          </div>
+        ))
+      ) : (
+        <div className="empty">
+          <Radio />
+          <h4>No activity yet</h4>
+          <p>Chest alerts and zone clicks will appear here.</p>
+        </div>
+      )}
+    </section>
+  );
+  const stats = (
+    <section className="metrics">
+      {[Timer, BellRing, MapPin].map((Icon, i) => (
+        <div className="metric" key={i}>
+          <b>
+            <Icon />
+          </b>
+          <div>
+            <span>{["Session time", "Chest alerts", "Zone clicks"][i]}</span>
+            <h3>{[format(seconds), session.alerts, session.visits][i]}</h3>
+          </div>
         </div>
       ))}
     </section>
   );
+  const route = (
+    <section className="route">
+      <header>
+        <Route />
+        Teleport route
+      </header>
+      {[Store, MessagesSquare, MapPin].map((Icon, i) => (
+        <div key={i} className="step">
+          <b>
+            <Icon />
+          </b>
+          <div>
+            <h4>{["Start at Shop", "Read chat", "Visit the zone"][i]}</h4>
+            <p>
+              {
+                [
+                  "Scroll to the top of Teleport.",
+                  "Check visible alerts once, then watch for new ones.",
+                  "Glide to the matching row in 0.5 seconds.",
+                ][i]
+              }
+            </p>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+  const tab = (i: number) => {
+    const Icon = nav[i];
+    return (
+      <button
+        key={i}
+        className={
+          "tab " + (i === 4 ? "seasonal " : "") + (page === i ? "selected" : "")
+        }
+        aria-current={page === i ? "page" : undefined}
+        onClick={() => go(i)}
+      >
+        <Icon />
+        {pages[i]}
+        {i === 4 && <span aria-hidden="true">Event</span>}
+      </button>
+    );
+  };
+  const seasonal = page === 4;
+  const hero = (
+    <div className={"hero" + (seasonal ? " festive" : "")}>
+      <img className="art" alt="" src={seasonal ? chest : sky} />
+      <div className="copy">
+        <small>
+          <Snowflake /> {seasonal ? "Event farming" : "Christmas event"}
+        </small>
+        <h2>Farm Gingerbread Chests</h2>
+        <p className="status" role="status">
+          {session.message ||
+            "Keep Roblox focused with chat open. PSXC handles teleporting only."}
+        </p>
+        <div className="row">
+          {control}
+          {!seasonal && (
+            <button className="more" onClick={() => go(4)}>
+              Event details
+              <ArrowUpRight />
+            </button>
+          )}
+          {seasonal && (
+            <span className="shortcut">
+              <kbd>F8</kbd> Stop session
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
   return (
     <div className={prefs.motion ? "app" : "app still"}>
       <aside>
-        <strong>
+        <strong data-tauri-drag-region="">
           <img src={logo} alt="" />
           PSXC
         </strong>
-        <small>WORKSPACE</small>
-        {[4, 0, 1, 2, 3, 5].map((i) => {
-          const s = pages[i];
-          const Icon = nav[i];
-          return (
-            <button
-              key={s}
-              className={page === i ? "selected" : ""}
-              aria-current={page === i ? "page" : undefined}
-              onClick={() => go(i)}
-            >
-              <Icon />
-              {s}
-              {s === "Christmas" && <em aria-hidden="true">NEW</em>}
-            </button>
-          );
-        })}
-        <footer>
-          <ShieldCheck /> PSXC &nbsp; v1.0
-        </footer>
+        <nav aria-label="Navigation">
+          {tab(4)}
+          <small>Workspace</small>
+          {[0, 1, 2, 3].map(tab)}
+        </nav>
+        <div className="lower">
+          {tab(5)}
+          <button
+            className="account"
+            onClick={() => go(5)}
+            title="Manage profiles"
+          >
+            <b>
+              <Layers />
+            </b>
+            <div>
+              <span>Active profile</span>
+              <h4>{active.name}</h4>
+            </div>
+            <ChevronsUpDown />
+          </button>
+        </div>
       </aside>
       <main>
         <div className="title" data-tauri-drag-region="">
           <span data-tauri-drag-region="">
-            PSXC &nbsp; / &nbsp; Pet Simulator X
+            Pet Simulator X <i /> PSXC 1.1
           </span>
           {win && (
             <>
@@ -258,80 +416,27 @@ function App() {
             </>
           )}
         </div>
-        <article
-          key={page}
-          onPointerMove={(event) => {
-            if (
-              !prefs.motion ||
-              window.matchMedia("(prefers-reduced-motion: reduce)").matches
-            )
-              return;
-            const area = event.currentTarget.getBoundingClientRect();
-            event.currentTarget.style.setProperty(
-              "--light",
-              Math.round(((event.clientX - area.left) * 100) / area.width) +
-                "%",
-            );
-          }}
-        >
-          <h1>
-            {pages[page]}
-            <span className={start ? "badge on" : "badge"}>
+        <article key={page}>
+          <div className="heading">
+            <h1>{pages[page]}</h1>
+            <span className={"badge" + (start ? " on" : "")}>
               <i />
               {start ? "Running" : "Idle"}
             </span>
-          </h1>
+          </div>
+          {warning && (
+            <div className="notice" role="alert">
+              <CircleAlert />
+              {warning}
+            </div>
+          )}
           {page === 0 ? (
             <>
-              <div className="hero">
-                <small>
-                  <Activity /> {start ? "CHRISTMAS ACTIVE" : "CHRISTMAS"}
-                </small>
-                <h2 className="farm-title">Farm Gingerbread Chests</h2>
-                <p className="session-status" role="status">
-                  {session.message ||
-                    "Open Roblox chat before starting. Press F8 to stop."}
-                </p>
-                <div className="row">
-                  {control}
-                  <button onClick={() => go(4)}>
-                    <Snowflake />
-                    Christmas
-                  </button>
-                </div>
-              </div>
-              <div className="metrics">
-                {[Timer, BellRing, MapPin].map((Icon, i) => (
-                  <section key={i}>
-                    <b>
-                      <Icon />
-                    </b>
-                    <div>
-                      {["Session time", "Chest alerts", "Zone clicks"][i]}
-                      <h3>
-                        {[format(seconds), session.alerts, session.visits][i]}
-                      </h3>
-                    </div>
-                  </section>
-                ))}
-              </div>
+              {hero}
+              {stats}
               <div className="panels">
-                <section>
-                  <header>Teleport route</header>
-                  <div className="feature">
-                    <MapPin />
-                    Shop first
-                  </div>
-                  <div className="feature">
-                    <BellRing />
-                    Visible alerts once, then new alerts
-                  </div>
-                  <div className="feature">
-                    <Timer />
-                    0.5 second mouse glide
-                  </div>
-                </section>
-                {history(expanded)}
+                {route}
+                {history}
               </div>
             </>
           ) : page < 4 ? (
@@ -355,31 +460,27 @@ function App() {
             </section>
           ) : page === 4 ? (
             <>
-              <div className="hero winter">
-                <small>
-                  <Snowflake /> CHRISTMAS EVENT
-                </small>
-                <h2>
-                  Gingerbread
-                  <br />
-                  Chests
-                </h2>
-                <p>{active.name}</p>
-              </div>
-              <section className="season">
-                <header>Event farming</header>
-                <div className="feature">
-                  <b>
+              {hero}
+              <div className="panels">
+                {route}
+                <section className="tips">
+                  <header>
                     <CandyCane />
-                  </b>
-                  <span>Farm Gingerbread Chests</span>
-                  <div className="row farm-action">{control}</div>
-                </div>
-                <p role="status" className="session-status">
-                  {session.message ||
-                    "Open Roblox with chat visible. PSXC selects Shop, then visits announced zones."}
-                </p>
-              </section>
+                    Before you start
+                  </header>
+                  {[
+                    "Open Roblox Player and unlock the cursor.",
+                    "Keep the teleport remote and English chat visible.",
+                    "Leave Roblox in focus while PSXC moves the mouse.",
+                  ].map((t) => (
+                    <div className="tip" key={t}>
+                      <CheckCircle2 />
+                      {t}
+                    </div>
+                  ))}
+                </section>
+              </div>
+              {stats}
             </>
           ) : (
             <>
@@ -462,13 +563,85 @@ function App() {
             </>
           )}
           <p className="hint">
-            {!win
-              ? "Use the Windows app to start."
-              : "F8 stops • Keep Roblox focused and chat visible. Teleport only. Chest breaking is unavailable."}
+            {!win ? (
+              "Use the Windows app to start."
+            ) : (
+              <>
+                <kbd>F8</kbd> Stop session <i /> Switching away from Roblox also
+                stops the session.
+              </>
+            )}
           </p>
         </article>
       </main>
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+
+function progress(label: string, n: number) {
+  document.getElementById("loading")!.textContent = label;
+  document.getElementById("progress")!.style.width = n + "%";
+}
+async function initialize() {
+  const began = performance.now();
+  const warnings: string[] = [];
+  let prefs = initial,
+    writable = true,
+    session = idle;
+  progress("Restoring profiles…", 22);
+  try {
+    prefs = restore();
+  } catch {
+    writable = false;
+    warnings.push(
+      "Saved profiles could not be read. Existing data was left untouched.",
+    );
+  }
+  const animate =
+    prefs.motion && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!animate)
+    document
+      .querySelectorAll<HTMLElement>(".orbit")
+      .forEach((el) => el.classList.add("still"));
+  const delay = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const art = Promise.allSettled(
+    [logo, sky, chest].map((src) => {
+      const image = new Image();
+      image.src = src;
+      return image.decode();
+    }),
+  );
+  const fonts = Promise.allSettled([
+    document.fonts.load("500 14px Inter"),
+    document.fonts.load("600 14px Inter"),
+    document.fonts.load("700 28px Sora"),
+  ]);
+  if (animate) await delay(130);
+  progress("Loading interface…", 48);
+  await Promise.race([Promise.all([art, fonts]), delay(3500)]);
+  progress("Preparing chat reader…", 75);
+  if (win) {
+    const timeout = delay(6500).then(() => {
+      throw new Error(
+        "Startup check timed out. Start will retry the chat reader.",
+      );
+    });
+    try {
+      session = await Promise.race([invoke<Session>("farm_status"), timeout]);
+      await Promise.race([invoke("prepare_reader"), timeout]);
+    } catch (e) {
+      warnings.push(String(e));
+    }
+  }
+  if (animate) await delay(Math.max(0, 640 - (performance.now() - began)));
+  progress("Opening dashboard…", 100);
+  if (animate) await delay(230);
+  createRoot(document.getElementById("root")!).render(
+    <App boot={{ prefs, session, writable, warning: warnings.join(" ") }} />,
+  );
+}
+initialize().catch(() => {
+  progress("Could not finish startup.", 100);
+  document.getElementById("retry")!.hidden = false;
+});

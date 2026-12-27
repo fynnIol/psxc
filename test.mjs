@@ -14,8 +14,10 @@ try {
   const click = (name) =>
     page.getByRole("button", { name, exact: true }).first().click();
   await click("Christmas");
-  await page.getByText("Farm Gingerbread Chests", {exact:true}).waitFor();
-  assert(await page.getByRole("button", {name:"Start",exact:true}).isDisabled());
+  await page.getByText("Farm Gingerbread Chests", { exact: true }).waitFor();
+  assert(
+    await page.getByRole("button", { name: "Start", exact: true }).isDisabled(),
+  );
   await click("Dashboard");
   await page.getByText("Teleport route").waitFor();
   await click("Settings");
@@ -25,7 +27,7 @@ try {
   await page.getByRole("switch", { name: "Egg hatching" }).click();
   await page.reload();
   await click("Hatching");
-  await page.getByText("Demo", { exact: false }).waitFor();
+  await page.locator("article").getByText("Demo", { exact: false }).waitFor();
   assert(await page.getByRole("switch", { name: "Egg hatching" }).isChecked());
   await page.setViewportSize({ width: 960, height: 690 });
   console.log(
