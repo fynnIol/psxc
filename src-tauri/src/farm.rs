@@ -1,5 +1,5 @@
 use crate::{
-    screen::{Frame, Game},
+    screen::{Frame, Game, Point, Pos},
     sight::{self, key, menu, Row},
 };
 use std::{
@@ -15,7 +15,7 @@ use windows::{
     Media::Ocr::OcrEngine,
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F8};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_F7, VK_F8};
 pub type Result<T> = std::result::Result<T, String>;
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -58,17 +58,64 @@ pub fn check() -> Result<()> {
         Ok(())
     }
 }
+
+#[tauri::command]
+pub async fn pick_point(window: tauri::WebviewWindow) -> Result<Point> {
+    RUNNING
+        .compare_exchange(false, true, SeqCst, SeqCst)
+        .map_err(|_| "Already running")?;
+    STOP.store(false, SeqCst);
+    unsafe {
+        GetAsyncKeyState(VK_F8 as i32);
+    }
+    let result = async {
+        let target = Game::activate()?;
+        window.hide().map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let end = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < end {
+                check()?;
+                if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
+                    return Err("Calibration cancelled.".into());
+                }
+                if unsafe { GetAsyncKeyState(VK_F7 as i32) } < 0 {
+                    return Game::foreground(target)
+                        .ok_or("Focus Roblox before pressing F7.")?
+                        .pick();
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+            Err("Calibration timed out. Hover the button and press F7.".into())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    .await;
+    RUNNING.store(false, SeqCst);
+    let _ = window.show();
+    let _ = window.set_focus();
+    result
+}
+
 #[tauri::command]
 pub fn start_farm(
     window: tauri::WebviewWindow,
     glide: u64,
     hold: u64,
     history: bool,
+    delay: u64,
+    backend: String,
+    remote: Option<Point>,
+    shop: Option<Point>,
 ) -> Result<()> {
     let opts = Options {
         glide: glide.clamp(200, 900),
         hold: hold.clamp(60, 200),
         history,
+        delay: delay.min(1000),
+        autoit: false,
+        remote,
+        shop,
     };
     if RUNNING
         .compare_exchange(false, true, SeqCst, SeqCst)
@@ -109,7 +156,8 @@ pub fn start_farm(
             });
             let result = std::panic::catch_unwind(|| {
                 unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|e| e.to_string())?;
-                let outcome = run(target, opts);
+                let outcome = crate::autoit::prepare(&backend)
+                    .and_then(|autoit| run(target, Options { autoit, ..opts }));
                 unsafe { RoUninitialize() };
                 outcome
             });
@@ -149,6 +197,10 @@ struct Options {
     glide: u64,
     hold: u64,
     history: bool,
+    delay: u64,
+    autoit: bool,
+    remote: Option<Point>,
+    shop: Option<Point>,
 }
 fn open_list(g: &Game, opts: Options) -> Result<Vec<Row>> {
     for attempt in 0..2 {
@@ -156,21 +208,25 @@ fn open_list(g: &Game, opts: Options) -> Result<Vec<Row>> {
         if let Some(rows) = menu(&frame) {
             return Ok(rows);
         }
-        let button = sight::remote(&frame)?;
+        let button = match opts.remote {
+            Some(p) => p.resolve(g)?,
+            None => sight::remote(&frame)?,
+        };
         note(if attempt == 0 {
             "Moving to the teleport remote"
         } else {
             "Retrying the remote click"
         });
         g.glide(button, opts.glide)?;
+        g.wait(opts.delay)?;
         let hover = g.capture(false)?;
         if let Some(rows) = menu(&hover) {
             return Ok(rows);
         }
-        if !sight::remote_near(&hover, button) {
+        if opts.remote.is_none() && !sight::remote_near(&hover, button) {
             return Err("Remote changed on hover. No click sent.".into());
         }
-        g.click(button, opts.hold + attempt * 40)?;
+        g.click(button, opts.hold + attempt * 40, opts.autoit)?;
         note("Remote clicked. Waiting for Teleport");
         g.wait(300)?;
         for _ in 0..14 {
@@ -186,17 +242,43 @@ fn open_list(g: &Game, opts: Options) -> Result<Vec<Row>> {
     }
     Err("Two remote clicks sent. Couldn't confirm the Teleport menu.".into())
 }
+fn contains(row: Row, pos: Pos) -> bool {
+    (row.x - pos.0).abs() < row.width * 45 / 100 && (row.y - pos.1).abs() < row.height * 45 / 100
+}
+fn shop_at_top(rows: &[Row], frame: &Frame, ocr: &OcrEngine, manual: bool) -> Result<bool> {
+    if rows[0].label(frame, ocr)? == "shop" {
+        return Ok(true);
+    }
+    Ok(manual
+        && rows.len() >= 3
+        && rows[1].label(frame, ocr)? == "town"
+        && rows[2].label(frame, ocr)? == "forest")
+}
 fn choose(g: &Game, ocr: &OcrEngine, zone: &str, row: Row, opts: Options) -> Result<()> {
-    let pos = row.pos();
     let target = key(zone);
+    let manual = target == "shop" && opts.shop.is_some();
+    let pos = if manual {
+        opts.shop.unwrap().resolve(g)?
+    } else {
+        row.pos()
+    };
+    if !contains(row, pos) {
+        return Err("Saved Shop point misses the first row. Recalibrate under Christmas.".into());
+    }
     g.glide(pos, opts.glide)?;
     for attempt in 0..2 {
+        g.wait(opts.delay)?;
         let (now, visible) = find_menu(g)?;
         // Re-read the original crop as well as the hover-sized row.
         let hit = visible
             .iter()
             .find(|b| (b.y - pos.1).abs() < b.height / 3 && (b.x - pos.0).abs() < b.width / 5);
-        let matched = if let Some(b) = hit {
+        let matched = if manual {
+            if !contains(visible[0], pos) || !shop_at_top(&visible, &now, ocr, true)? {
+                return Err("Cannot verify the saved Shop point.".into());
+            }
+            true
+        } else if let Some(b) = hit {
             b.label(&now, ocr)? == target
         } else {
             false
@@ -204,7 +286,7 @@ fn choose(g: &Game, ocr: &OcrEngine, zone: &str, row: Row, opts: Options) -> Res
         if !matched && !(row.still_matches(&now) && row.label(&now, ocr)? == target) {
             return Err(format!("The {zone} row changed before clicking."));
         }
-        g.click(pos, opts.hold + attempt * 40)?;
+        g.click(pos, opts.hold + attempt * 40, opts.autoit)?;
         note(format!("Clicked {zone}"));
         g.wait(400)?;
         for _ in 0..12 {
@@ -248,8 +330,11 @@ fn travel(g: &Game, ocr: &OcrEngine, zone: &str, opts: Options) -> Result<()> {
         }
         let (frame, rows) = find_menu(g)?;
         if !top {
-            if rows[0].label(&frame, ocr)? != "shop" {
+            if !shop_at_top(&rows, &frame, ocr, opts.shop.is_some())? {
                 continue;
+            }
+            if target == "shop" {
+                return choose(g, ocr, zone, rows[0], opts);
             }
             top = true;
             note(format!("Looking for {zone}"));
@@ -342,8 +427,24 @@ fn run(target: (usize, u32), opts: Options) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(50));
     };
+    for point in [opts.remote, opts.shop].into_iter().flatten() {
+        point.resolve(&client)?;
+    }
+    note(if opts.autoit {
+        "AutoItX clicks"
+    } else {
+        "Windows clicks"
+    });
+    for attempt in 1..=3 {
+        if Game::foreground(target).is_some() {
+            break;
+        }
+        note(format!("Retrying Roblox focus ({attempt}/3)"));
+        client.retry_focus()?;
+        thread::sleep(Duration::from_millis(300));
+    }
     note("Clicking Roblox to focus");
-    client.focus_click(opts.glide, opts.hold)?;
+    client.focus_click(opts.glide, opts.hold, opts.delay, opts.autoit)?;
     let until = Instant::now() + Duration::from_secs(5);
     let g = loop {
         check()?;

@@ -40,7 +40,62 @@ pub struct Game {
     h: i32,
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Point {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+impl Point {
+    pub fn resolve(self, g: &Game) -> Result<Pos> {
+        if (self.w, self.h) != (g.w, g.h)
+            || !(0..g.w).contains(&self.x)
+            || !(0..g.h).contains(&self.y)
+        {
+            return Err(
+                "Roblox size changed. Recalibrate or clear saved points under Christmas.".into(),
+            );
+        }
+        Ok((self.x, self.y))
+    }
+}
 impl Game {
+    pub fn pick(&self) -> Result<Point> {
+        self.guard()?;
+        let mut p = POINT::default();
+        if unsafe { GetCursorPos(&mut p) } == 0 {
+            return Err("Pointer unavailable.".into());
+        }
+        let point = Point {
+            x: p.x - self.x,
+            y: p.y - self.y,
+            w: self.w,
+            h: self.h,
+        };
+        self.verify_point(point.resolve(self)?)?;
+        Ok(point)
+    }
+    pub fn retry_focus(&self) -> Result<()> {
+        check()?;
+        if Self::client((self.hwnd as usize, self.pid)) != Some(*self) {
+            return Err("Roblox window changed.".into());
+        }
+        unsafe {
+            BringWindowToTop(self.hwnd);
+            SetForegroundWindow(self.hwnd);
+        }
+        Ok(())
+    }
+    fn down(autoit: bool) -> Result<()> {
+        if autoit {
+            crate::autoit::button(true);
+            Ok(())
+        } else {
+            Self::input(MOUSEEVENTF_LEFTDOWN, 0)
+        }
+    }
+
     fn player(hwnd: HWND) -> Option<u32> {
         unsafe {
             let mut pid = 0;
@@ -131,7 +186,7 @@ impl Game {
     }
     // Only the initial focus click can precede foreground ownership. Verify
     // the actual visible client point again just before sending button-down.
-    pub fn focus_click(&self, glide: u64, hold: u64) -> Result<()> {
+    pub fn focus_click(&self, glide: u64, hold: u64, delay: u64, autoit: bool) -> Result<()> {
         let target = (self.hwnd as usize, self.pid);
         let prior = unsafe { GetForegroundWindow() };
         let visible = |(x, y): Pos| unsafe {
@@ -157,7 +212,8 @@ impl Game {
             Ok(())
         };
         self.move_to(at, glide, verify)?;
-        for _ in 0..7 {
+        let end = Instant::now() + Duration::from_millis(delay);
+        while Instant::now() < end {
             verify()?;
             sleep(Duration::from_millis(10))
         }
@@ -166,12 +222,12 @@ impl Game {
         }
         self.verify_point(at)?;
         verify()?;
-        Self::input(MOUSEEVENTF_LEFTDOWN, 0)?;
+        Self::down(autoit)?;
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(hold) && check().is_ok() {
             sleep(Duration::from_millis(6))
         }
-        Self::release()?;
+        Self::release(autoit)?;
         check()
     }
     pub fn guard(&self) -> Result<()> {
@@ -345,15 +401,19 @@ impl Game {
         self.pointer(at)?;
         Self::input(MOUSEEVENTF_WHEEL, (steps * 120) as u32)
     }
-    fn release() -> Result<()> {
+    fn release(autoit: bool) -> Result<()> {
+        if autoit {
+            crate::autoit::button(false);
+            return Ok(());
+        }
         Self::input(MOUSEEVENTF_LEFTUP, 0).or_else(|_| Self::input(MOUSEEVENTF_LEFTUP, 0))
     }
-    pub fn click(&self, at: Pos, hold: u64) -> Result<()> {
+    pub fn click(&self, at: Pos, hold: u64, autoit: bool) -> Result<()> {
         self.pointer(at)?;
-        Self::input(MOUSEEVENTF_LEFTDOWN, 0)?;
+        Self::down(autoit)?;
         // Always release a successful press, including when stopped mid-click.
         let result = self.wait(hold);
-        Self::release()?;
+        Self::release(autoit)?;
         result
     }
 }

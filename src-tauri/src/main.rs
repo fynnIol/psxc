@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod autoit;
 mod farm;
 mod landmarks;
 mod screen;
@@ -22,6 +23,8 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             prepare_reader,
+            autoit::has_autoit,
+            farm::pick_point,
             farm::start_farm,
             farm::stop_farm,
             farm::farm_status

@@ -1,6 +1,6 @@
 # PSXC
 
-Windows x64 desktop app for Pet Simulator X. Version 1.3 opens Dashboard with session controls, counts, recent activity and timing. The Christmas tab contains the route and movement controls. The active profile at the bottom left opens Settings.
+Windows x64 desktop app for Pet Simulator X. Version 1.4 opens Dashboard with session controls, counts, recent activity and timing. The Christmas tab contains the route and movement controls. The active profile at the bottom left opens Settings.
 
 The startup screen restores local preferences, preloads artwork and fonts, reads session state and checks for English Windows OCR. Startup does not capture the screen or move the mouse. If the reader is unavailable, the dashboard shows a notice and Start retries initialization. Disable Interface animations in Settings for a shorter startup transition.
 
@@ -14,6 +14,14 @@ The startup screen restores local preferences, preloads artwork and fonts, reads
 4. Press **F8** to stop and bring back PSXC. Switching away from the Roblox window, moving or resizing it, or failing to recognize a target stops the session. Check Activity for details.
 
 The app reads visible pixels in memory. No screenshots or chat logs are uploaded. Zone names from matching messages appear in the local session log. Hidden messages are unavailable. Identical messages with an unchanged visible count may be indistinguishable. Screen scaling, custom UI, effects, locked zones or OCR errors can cause missed or incorrect matches. This version handles teleporting only. It does not break chests, hatch eggs or claim rewards. The other profile switches save preferences for later.
+
+## Click settings and calibration
+
+Christmas offers three click methods. Auto prefers AutoItX and falls back to Windows SendInput. Windows always uses SendInput. Explicit AutoItX mode reports a missing library instead of switching methods. PSXC retries initial focus up to three times before the focus click. The default pause before clicking is 335 ms, in addition to glide, settling and verification time. The same hold setting applies to both methods. Scrolling uses Windows input.
+
+AutoItX is optional and distributed separately. From the [official AutoIt ZIP](https://www.autoitscript.com/site/autoit/downloads/), copy the signed version 3.3.18.0 file `install/AutoItX/AutoItX3_x64.dll` to `%LOCALAPPDATA%/PSXC/AutoItX3_x64.dll` and reopen PSXC. The loader checks SHA-256 `5330debd46771f496f32d951dc933edda75498d7a929d3ca57494d8646e8db8e`.
+
+Use **Christmas → Calibration → Set** to override either target. PSXC hides for up to 30 seconds. Hover the remote or the center of Shop in Roblox and press **F7**. Open Teleport and scroll all the way up yourself when recording Shop. **F8** cancels. The picker never clicks. Close Teleport before starting. Points are local to the Roblox client area and shared across profiles. Clear them to restore detection. Recalibrate after resizing or changing UI scale. A saved remote overrides icon recognition, so check its location carefully. A saved Shop point still requires a recognized menu and confirmation of the first row from Shop or the following Town and Forest labels.
 
 ## Development
 

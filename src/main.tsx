@@ -48,7 +48,12 @@ const pages = [
 ];
 const features = ["Farming", "Egg hatching", "Claim rewards"];
 const icons = [Pickaxe, Egg, Gift];
+type Point = { x: number; y: number; w: number; h: number };
 const initial = {
+  delay: 335,
+  backend: "auto",
+  remote: null as Point | null,
+  shop: null as Point | null,
   selected: 0,
   profiles: [
     { name: "Main profile", enabled: [true, false, true] },
@@ -139,6 +144,26 @@ function App({ boot }: { boot: Boot }) {
   const [session, status] = useState<Session>(boot.session);
   const [busy, setBusy] = useState(false);
   const [expanded, expand] = useState(false);
+  const [available, availability] = useState(false);
+  useEffect(() => {
+    if (win)
+      invoke<boolean>("has_autoit")
+        .then(availability)
+        .catch(() => availability(false));
+  }, []);
+  async function pick(key: "shop" | "remote") {
+    if (!win || start || busy) return;
+    setBusy(true);
+    try {
+      if (boot.writable) warn("");
+      const point = await invoke<Point>("pick_point");
+      set((prev) => ({ ...prev, [key]: point }));
+    } catch (e) {
+      warn(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const active = prefs.profiles[prefs.selected];
   const events = session.events;
   async function toggle() {
@@ -151,6 +176,10 @@ function App({ boot }: { boot: Boot }) {
         if (boot.writable) warn("");
         await invoke("start_farm", {
           glide: prefs.glide,
+          delay: prefs.delay,
+          backend: prefs.backend,
+          remote: prefs.remote,
+          shop: prefs.shop,
           hold: prefs.hold,
           history: prefs.history,
         });
@@ -277,7 +306,7 @@ function App({ boot }: { boot: Boot }) {
     </div>
   );
   function slider(
-    k: "glide" | "hold",
+    k: "glide" | "hold" | "delay",
     label: string,
     min: number,
     max: number,
@@ -443,7 +472,7 @@ function App({ boot }: { boot: Boot }) {
       <main>
         <div className="title" data-tauri-drag-region="">
           <span data-tauri-drag-region="">
-            Pet Simulator X <i /> PSXC 1.3
+            Pet Simulator X <i /> PSXC 1.4
           </span>
           {win && (
             <>
@@ -491,6 +520,8 @@ function App({ boot }: { boot: Boot }) {
                   <dl>
                     <dt>Mouse glide</dt>
                     <dd>{prefs.glide} ms</dd>
+                    <dt>Before click</dt>
+                    <dd>{prefs.delay} ms</dd>
                     <dt>Click hold</dt>
                     <dd>{prefs.hold} ms</dd>
                     <dt>Existing alerts</dt>
@@ -515,12 +546,40 @@ function App({ boot }: { boot: Boot }) {
                     <button
                       className="link"
                       disabled={!!start}
-                      onClick={() => set({ ...prefs, glide: 500, hold: 100 })}
+                      onClick={() =>
+                        set({ ...prefs, glide: 500, hold: 100, delay: 335 })
+                      }
                     >
                       Reset timing
                     </button>
                   </header>
+                  <div
+                    className="engines"
+                    role="group"
+                    aria-label="Click method"
+                  >
+                    {["auto", "native", "autoit"].map((id, i) => (
+                      <button
+                        key={id}
+                        disabled={
+                          !!start || busy || (id === "autoit" && !available)
+                        }
+                        aria-pressed={prefs.backend === id}
+                        onClick={() => set({ ...prefs, backend: id })}
+                      >
+                        {["Auto", "Windows", "AutoItX"][i]}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="method">
+                    {available
+                      ? prefs.backend === "native"
+                        ? "Windows SendInput selected."
+                        : "AutoItX available for button presses."
+                      : "AutoItX unavailable. Select Auto or Windows."}
+                  </p>
                   {slider("glide", "Mouse glide", 200, 900, 25)}
+                  {slider("delay", "Pause before click", 0, 1000, 5)}
                   {slider("hold", "Click hold", 60, 200, 10)}
                   <div className="feature">
                     <div>
@@ -536,7 +595,50 @@ function App({ boot }: { boot: Boot }) {
                     />
                   </div>
                 </section>
-                {plan}
+                <div className="routeStack">
+                  {plan}
+                  <section className="calibrate">
+                    <header>
+                      <Settings2 />
+                      Calibration
+                    </header>
+                    <p>
+                      Choose Set, hover the button in Roblox and press <b>F7</b>{" "}
+                      within 30 seconds. <b>F8</b> cancels. For Shop, open
+                      Teleport and scroll to the top first.
+                    </p>
+                    {(["remote", "shop"] as const).map((k) => {
+                      const point = prefs[k];
+                      return (
+                        <div className="marker" key={k}>
+                          <div>
+                            <h4>
+                              {k === "remote" ? "Teleport remote" : "Shop"}
+                            </h4>
+                            <small>
+                              {point ? point.x + ", " + point.y : "Automatic"}
+                            </small>
+                          </div>
+                          {point && (
+                            <button
+                              className="link"
+                              disabled={busy || !!start}
+                              onClick={() => set({ ...prefs, [k]: null })}
+                            >
+                              Clear
+                            </button>
+                          )}
+                          <button
+                            disabled={!win || busy || !!start}
+                            onClick={() => pick(k)}
+                          >
+                            {point ? "Reset point" : "Set"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </section>
+                </div>
               </div>
             </>
           ) : page < 4 ? (

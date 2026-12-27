@@ -2343,9 +2343,10 @@ dependencies = [
 
 [[package]]
 name = "psxc"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
+ "sha2",
  "tauri",
  "tauri-build",
  "windows",
