@@ -358,6 +358,22 @@ class Detector(QThread):
                 size = (round(width*ratio),round(height*ratio))
                 neural = None
                 if "neural" in self.options:
+                    fallback = False
+                    if fast and self.options["gpu"] and self.options.get("tensorrt",True):
+                        import nvidia_worker
+                        if nvidia_worker.available():
+                            try:
+                                nvidia_worker.scan(self,area,(sw,sh))
+                                return
+                            except Exception as err:
+                                if self.isInterruptionRequested():
+                                    return
+                                fallback = True
+                                try:
+                                    with (nvidia_worker.ROOT/"rtx.log").open("a",encoding="utf8") as log:
+                                        print(str(err),file=log)
+                                except OSError:
+                                    pass
                     from neural import Model
                     neural = Model(*self.options["neural"],gpu=self.options["gpu"])
                     size = (width,height)
@@ -392,7 +408,7 @@ class Detector(QThread):
                     if shot is None:
                         # A static DXGI desktop may produce no new pixels. Complete
                         # rotating template sweeps without queuing old frames.
-                        if last_shot is None:
+                        if neural is not None or last_shot is None:
                             continue
                         shot = last_shot
                     last_shot = shot
@@ -419,6 +435,8 @@ class Detector(QThread):
                     mapped = [(left+x*sx,top+y*sy,w*sx,h*sy,*rest)
                               for x,y,w,h,*rest in boxes]
                     backend = neural.backend if neural else ("D3D11" if search.accelerator else ("OpenCL" if search.gpu else "CPU"))
+                    if neural and fallback:
+                        backend += " (fallback)"
                     if fast and search:
                         backend += f" {search.used}/{len(bank)}"
                     if search and self.studio_count:

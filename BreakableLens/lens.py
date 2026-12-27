@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QTimer, QRect, QLockFile
-from PySide6.QtGui import QColor, QPainter, QPen, QIcon, QPixmap, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QRegion, QColor, QPainter, QPen, QIcon, QPixmap, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QListView, QHBoxLayout, QVBoxLayout, QMessageBox, QInputDialog,
     QFileDialog, QSlider, QCheckBox, QFrame, QButtonGroup, QDialog, QSpinBox)
@@ -21,7 +21,7 @@ SNIPS = HOME / "Snips"
 COLORS = ["#ffd773", "#ffaf68", "#60e5ff", "#ff97db", "#9aaeff", "#7cf3bc", "#c3a0ff", "#fb928f"]
 NAMES = ["Coins", "Presents", "Cubes", "Vaults", "Diamonds", "Crates"]
 WORLDS = ("General", "Tech World", "Fantasy World")
-DEFAULT_OPTIONS = dict(fast=True, studio=True, mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
+DEFAULT_OPTIONS = dict(fast=True, tensorrt=True, studio=True, mask=True, color=True, tracking=True, gpu=True, margins=(0,0,0,0))
 
 
 def new_world(world):
@@ -99,15 +99,26 @@ class Overlay(QWidget):
         self.setGeometry(QApplication.primaryScreen().geometry())
         self.frame = None
         self.pending = None
+        self.dirty = QRegion(self.rect())
         self.render_timer = QTimer(self)
         self.render_timer.setTimerType(Qt.PreciseTimer)
         self.render_timer.timeout.connect(self.present)
-        self.render_timer.start(16)
+        self.render_timer.start(8)
 
     def present(self):
         if self.pending is not None:
             self.frame,self.pending = self.pending,None
-            self.update()
+            # Invalidate both generations so disappearing labels are cleared.
+            dirty = QRegion(0,0,self.width(),52)
+            (w,h), boxes = self.frame[:2]
+            sx,sy = self.width()/w,self.height()/h
+            for x,y,a,b,*_ in boxes:
+                dirty = dirty.united(QRegion(round(x*sx)-4,round(y*sy)-4,
+                                             round(a*sx)+9,round(b*sy)+9))
+                dirty = dirty.united(QRegion(max(0,min(round(x*sx),self.width()-240))-3,
+                                             max(0,round(y*sy)-27),246,55))
+            self.update(self.dirty.united(dirty))
+            self.dirty = dirty
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -201,6 +212,7 @@ class ScanSettings(QDialog):
             ("color","Check foreground colors"),
             ("tracking","Smooth boxes and bridge short gaps"),
             ("gpu","GPU acceleration  •  Direct3D / DirectML / OpenCL"),
+            ("tensorrt","Prefer TensorRT FP16  •  NVIDIA GPU + Fast scan + AI"),
         ):
             field = QCheckBox(title)
             field.setChecked(options[key])

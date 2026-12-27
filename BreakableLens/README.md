@@ -8,7 +8,7 @@ Standalone Windows x64 companion to Nexus. This build has not been run or tested
 
 Fast scan selects up to 12 boxes per enabled category, including the last saved example and a range of sizes. Disable Fast scan to consider all boxes using the full search. Duplicate, blank, missing or very small crops may be skipped. Lens uses the original screenshot pixels in memory and leaves your scene files and annotations in place.
 
-**After training**, Lens selects AI mode once for each new completed export, including an existing export on first launch after this upgrade. With GPU acceleration enabled, look for **YOLO DirectML** to confirm that the model uses the GPU provider. You can turn AI mode back off to use Classic. Lens remembers the choice until another model finishes. Edits to your boxes affect Classic on the next scan. Train again to include new labels in the AI model.
+**After training**, Lens selects AI mode once for each new completed export, including an existing export on first launch after this upgrade. With GPU acceleration enabled, look for **TensorRT FP16** or **YOLO DirectML** to confirm that the model uses the GPU provider. You can turn AI mode back off to use Classic. Lens remembers the choice until another model finishes. Edits to your boxes affect Classic on the next scan. Train again to include new labels in the AI model.
 
 1. Select a world. Add any missing categories in the main window, then open **Training Studio**. Each world has an independent dataset and model. Classic reference crops stay separate.
 2. Use **Ctrl+V** or **Add screenshots** for full gameplay scenes. Include different distances, backgrounds and angles. Avoid screenshots containing private chat. The left column switches scenes.
@@ -61,7 +61,7 @@ Open **Detection settings** for the following per-world controls. These features
 - **Mask likely background pixels** estimates the floor from colors along the reference border. It excludes connected background pixels during detailed matching. If the estimate leaves too little usable detail, the full crop is used. Turn this off if your objects blend into the floor.
 - **Check foreground colors** compares corresponding pixels in Lab color space, with more tolerance for brightness than hue. Disable it to match across color variants.
 - **Smooth boxes and bridge short gaps** tracks overlapping objects of the same category, smooths positions and scores, and carries a missed match for at most one scan when the last observation was within 400 ms.
-- **GPU acceleration** uses Direct3D 11 on the hardware adapter with the most dedicated video memory for fast classic matching, OpenCL for full classic matching, and DirectML for YOLO. CPU fallback is available. Some steps, including detailed candidate verification, still run on the CPU.
+- **GPU acceleration** uses Direct3D 11 on the hardware adapter with the most dedicated video memory for fast classic matching, OpenCL for full classic matching, and TensorRT or DirectML for YOLO. CPU fallback is available. Some steps, including detailed candidate verification, still run on the CPU.
 
 ### Reading performance
 
@@ -69,7 +69,7 @@ Open **Detection settings** for the following per-world controls. These features
 
 **D3D11** indicates the native classic matcher. **YOLO DirectML** indicates that the DirectML execution provider is active for the model. **CPU** indicates fallback or disabled GPU acceleration. A fraction such as 12/84 means 12 template variants were searched across the scan region this update, out of 84 total. Recent hits also get local rechecks between passes.
 
-**ms** measures processing time for the current scan, excluding the wait for a frame. **FPS** counts completed detection updates over roughly half a second. This is separate from the game frame rate, the number of new screen frames captured and the overlay redraw rate. Overlay updates are coalesced at roughly 60 Hz. No fixed FPS is guaranteed. Reduce the scan area or disable unused categories to improve full-library coverage.
+**ms** measures processing time for the current scan, excluding the wait for a frame. **FPS** counts completed detection updates over roughly half a second. This is separate from the game frame rate, the number of new screen frames captured and the overlay redraw rate. Overlay updates are coalesced on an 8 ms timer. No fixed FPS is guaranteed. Reduce the scan area or disable unused categories to improve full-library coverage.
 
 The scan area diagram is a schematic. **Full display** includes the whole primary screen. **Center** trims the edges. Adjust each edge from 0% to 45% to exclude interface elements, then save. Only complete matches inside the selected rectangle are labeled. A smaller region and fewer active templates may help performance. Up to 100 matches appear at once.
 
@@ -90,4 +90,14 @@ python -m pip install -r requirements.txt
 .\build-native.cmd native
 python -m PyInstaller Lens.spec
 ```
+
+## NVIDIA fast path
+
+Run `setup-rtx.ps1` once with Python 3.12 x64 and a recent NVIDIA driver supporting CUDA 12.8. Allow several GB for the optional runtime. The installer uses the separate Trainer-RTX environment. The ordinary Studio trainer remains independent.
+
+Enable AI mode, Fast scan, GPU acceleration and Prefer TensorRT FP16. The first scan of a new ONNX model may take several minutes to compile. A cached engine lives beside the model and is keyed by ONNX contents, GPU name and TensorRT version. Only use locally compiled engines. The source ONNX and training checkpoint remain intact. If a driver update invalidates an engine, stop scanning and remove only its fp16-*.engine cache file to rebuild.
+
+The primary display must be driven by the NVIDIA GPU. DXGI capture and a D3D11 compute shader produce a letterboxed 640-pixel RGB tensor in a CUDA-mapped buffer. The cropped texture is copied on the GPU. Full frames never cross into CPU memory on this path. CUDA NMS filters overlapping predictions. Capture and inference overlap, and the UI receives only the most recent results. The overlay uses an 8 ms timer and updates changed regions. The FPS counter measures completed results delivered to Lens. Actual throughput depends on display updates, game load, driver and GPU. A static screen may stop producing frames.
+
+Look for **DXGI • TensorRT FP16** in the overlay. If the worker fails, Lens switches to ONNX Runtime. See `%LOCALAPPDATA%\BreakableLens\rtx.log` for diagnostics. Disable the TensorRT preference to force the usual ONNX Runtime path. F8 stops the worker and overlay.
 

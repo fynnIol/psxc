@@ -4,7 +4,7 @@ base = Path(SPECPATH)
 a = Analysis(
     [str(base/'lens.py')],
     binaries=[(str(base/'native'/'lens_gpu.dll'),'.')],
-    datas=[(str(base/'trainer.py'),'.')],
+    datas=[(str(base/name),'.') for name in ('trainer.py','rtx.py')],
     excludes=['sympy','matplotlib','IPython','torch','scipy','pandas'],
 )
 # Lens only uses still images. The training process has its own OpenCV package.

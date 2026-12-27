@@ -169,3 +169,82 @@ API int match_frame(Matcher* m,const void* pixels,const void* samples,UINT n,voi
 API void close_matcher(Matcher* m){delete m;}
 
 
+
+// GPU path: crop into a shader-readable DXGI texture. CUDA maps the output
+// buffer directly as TensorRT input, with no staging readback or host upload.
+#include "preprocess.h"
+#include <cmath>
+struct NeuralDesktop : Desktop {
+    ComPtr<ID3D11ShaderResourceView> source;
+    ComPtr<ID3D11ComputeShader> prepare;
+    ComPtr<ID3D11SamplerState> sample;
+    ComPtr<ID3D11Buffer> geometry, planes[3];
+    ComPtr<ID3D11UnorderedAccessView> targets[3];
+    NeuralDesktop(UINT x,UINT y,UINT w,UINT h):Desktop(x,y,w,h){
+        D3D11_TEXTURE2D_DESC t{};
+        staging->GetDesc(&t);
+        staging.Reset();
+        t.Usage=D3D11_USAGE_DEFAULT; t.CPUAccessFlags=0;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        CHECK(dev->CreateTexture2D(&t,nullptr,&staging));
+        CHECK(dev->CreateShaderResourceView(staging.Get(),nullptr,&source));
+        CHECK(dev->CreateComputeShader(preprocess,sizeof(preprocess),nullptr,&prepare));
+        D3D11_SAMPLER_DESC s{};
+        s.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        s.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        s.MaxAnisotropy=1;
+        CHECK(dev->CreateSamplerState(&s,&sample));
+        double scale=640.0/std::max(w,h);
+        UINT tw=std::max(1u,UINT(std::round(w*scale))),th=std::max(1u,UINT(std::round(h*scale)));
+        UINT dims[4]={(640-tw)/2,(640-th)/2,tw,th};
+        D3D11_BUFFER_DESC b{};
+        b.ByteWidth=16; b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA initData{dims,0,0};
+        CHECK(dev->CreateBuffer(&b,&initData,&geometry));
+        b.ByteWidth=3*640*640*4; b.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+        u.Format=DXGI_FORMAT_R32_FLOAT; u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+        u.Buffer.NumElements=3*640*640;
+        for(int i=0;i<3;++i){
+            CHECK(dev->CreateBuffer(&b,nullptr,&planes[i]));
+            CHECK(dev->CreateUnorderedAccessView(planes[i].Get(),&u,&targets[i]));
+        }
+        ctx->CSSetShader(prepare.Get(),nullptr,0);
+        ctx->CSSetConstantBuffers(0,1,geometry.GetAddressOf());
+        ctx->CSSetSamplers(0,1,sample.GetAddressOf());
+    }
+    int capture(UINT slot){
+        DXGI_OUTDUPL_FRAME_INFO info{};
+        ComPtr<IDXGIResource> resource;
+        HRESULT hr=stream->AcquireNextFrame(20,&info,&resource);
+        if(hr==DXGI_ERROR_WAIT_TIMEOUT) return 0;
+        CHECK(hr);
+        ComPtr<ID3D11Texture2D> frame;
+        hr=resource.As(&frame);
+        if(SUCCEEDED(hr) && info.LastPresentTime.QuadPart)
+            ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,frame.Get(),0,&crop);
+        CHECK(stream->ReleaseFrame());
+        CHECK(hr);
+        if(!info.LastPresentTime.QuadPart) return 0;
+        ctx->CSSetShaderResources(0,1,source.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(0,1,targets[slot].GetAddressOf(),nullptr);
+        ctx->Dispatch(40,40,1);
+        ID3D11UnorderedAccessView* off=nullptr;
+        ID3D11ShaderResourceView* empty=nullptr;
+        ctx->CSSetUnorderedAccessViews(0,1,&off,nullptr);
+        ctx->CSSetShaderResources(0,1,&empty);
+        ctx->Flush();
+        return 1;
+    }
+};
+API NeuralDesktop* open_neural(UINT x,UINT y,UINT w,UINT h){
+    try{return new NeuralDesktop(x,y,w,h);}catch(...){return nullptr;}
+}
+API ID3D11Buffer* neural_buffer(NeuralDesktop* d,UINT slot){
+    return slot<3?d->planes[slot].Get():nullptr;
+}
+API int neural_frame(NeuralDesktop* d,UINT slot){
+    try{return slot<3?d->capture(slot):-1;}catch(...){return -1;}
+}
+API void close_neural(NeuralDesktop* d){delete d;}
