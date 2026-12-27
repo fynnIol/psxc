@@ -1,6 +1,6 @@
 # PSXC
 
-Windows x64 desktop app for Pet Simulator X. Version 1.1 keeps Christmas first in the left sidebar and opens Dashboard with session controls, counters, the teleport route and recent activity. The active profile at the bottom left opens Settings.
+Windows x64 desktop app for Pet Simulator X. Version 1.2 opens Dashboard with session controls, counts, recent activity and timing. The Christmas tab contains the route and movement controls. The active profile at the bottom left opens Settings.
 
 The startup screen restores local preferences, preloads artwork and fonts, reads session state and checks for English Windows OCR. Startup does not capture the screen or move the mouse. If the reader is unavailable, the dashboard shows a notice and Start retries initialization. Disable Interface animations in Settings for a shorter startup transition.
 
@@ -9,9 +9,9 @@ The startup screen restores local preferences, preloads artwork and fonts, reads
 ## Farm Gingerbread Chests
 
 1. Open Roblox Player with the left teleport remote visible, an unlocked pointer and English chat open at the upper left. Keep the menu and chat unobstructed. Install English OCR through Windows language settings if needed.
-2. Choose **Christmas → Start**. PSXC minimizes. Bring Roblox Player to the foreground within 20 seconds. The app moves the actual pointer over half a second, clicks the remote, scrolls up inside the list and clicks Shop.
-3. PSXC queues each distinct zone in visible brown-orange Gingerbread Chest announcements once at startup. It continues looking for new announcements, opens Teleport and searches down the scrollable list for a matching zone name. It checks the row again before clicking. The dashboard counts zone clicks, not confirmed arrivals or collected chests.
-4. Press **F8** to stop. Switching away from the Roblox window, moving or resizing it, or failing to recognize a target stops the session. Check Activity for details.
+2. Choose **Christmas → Start**. PSXC requests focus for the topmost visible Roblox Player window and hides itself. It waits for that window to be in front before moving the pointer. Keep Shift Lock off. The cursor eases into the teleport remote over 500 ms by default, holds the click for 100 ms, scrolls to the top and selects Shop. PSXC checks the menu after each click and retries once if the same target is still present.
+3. With **Visit past alerts once** enabled, PSXC queues each distinct zone in visible brown-orange Gingerbread Chest announcements once at startup. It continues looking for new announcements, opens Teleport and searches down the scrollable list for a matching zone name. It checks the row again before clicking. The zone counter advances when a zone click dismisses the menu. Arrival and chest collection are unverified.
+4. Press **F8** to stop and bring back PSXC. Switching away from the Roblox window, moving or resizing it, or failing to recognize a target stops the session. Check Activity for details.
 
 The app reads visible pixels in memory. No screenshots or chat logs are uploaded. Zone names from matching messages appear in the local session log. Hidden messages are unavailable. Identical messages with an unchanged visible count may be indistinguishable. Screen scaling, custom UI, effects, locked zones or OCR errors can cause missed or incorrect matches. This version handles teleporting only. It does not break chests, hatch eggs or claim rewards. The other profile switches save preferences for later.
 

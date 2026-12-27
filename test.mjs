@@ -19,7 +19,7 @@ try {
     await page.getByRole("button", { name: "Start", exact: true }).isDisabled(),
   );
   await click("Dashboard");
-  await page.getByText("Teleport route").waitFor();
+  await page.getByText("Session settings").waitFor();
   await click("Settings");
   await page.locator("input").fill("Demo");
   await click("Create profile");
@@ -27,7 +27,7 @@ try {
   await page.getByRole("switch", { name: "Egg hatching" }).click();
   await page.reload();
   await click("Hatching");
-  await page.locator("article").getByText("Demo", { exact: false }).waitFor();
+  await page.locator("article").getByText("Demo", { exact: true }).waitFor();
   assert(await page.getByRole("switch", { name: "Egg hatching" }).isChecked());
   await page.setViewportSize({ width: 960, height: 690 });
   console.log(

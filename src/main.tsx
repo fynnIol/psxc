@@ -4,7 +4,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Snowflake,
-  CandyCane,
   LayoutGrid,
   Layers,
   Settings2,
@@ -21,10 +20,8 @@ import {
   Egg,
   Gift,
   Activity,
-  CheckCircle2,
   Plus,
   Check,
-  Route,
   ArrowUpRight,
   Radio,
   CircleAlert,
@@ -37,8 +34,6 @@ import "@fontsource/inter/latin-600.css";
 import "@fontsource/sora/latin-700.css";
 import "./style.css";
 import logo from "./logo.svg";
-import chest from "./chest.svg";
-import sky from "./sky.svg";
 
 const win = isTauri() ? getCurrentWindow() : null;
 const nav = [LayoutGrid, Pickaxe, Egg, Blocks, Snowflake, Settings2];
@@ -59,6 +54,9 @@ const initial = {
     { name: "Hatch session", enabled: [false, true, false] },
   ],
   motion: true,
+  glide: 500,
+  hold: 100,
+  history: true,
 };
 type Session = {
   running: boolean;
@@ -97,6 +95,7 @@ function restore(): Preferences {
   )
     throw new Error("Invalid profile");
   return {
+    ...initial,
     ...data,
     selected:
       Number.isInteger(data.selected) && data.profiles[data.selected]
@@ -149,15 +148,18 @@ function App({ boot }: { boot: Boot }) {
         await invoke("stop_farm");
       } else {
         if (boot.writable) warn("");
-        await invoke("start_farm");
+        await invoke("start_farm", {
+          glide: prefs.glide,
+          hold: prefs.hold,
+          history: prefs.history,
+        });
         tick(0);
         status({
           ...idle,
           running: true,
-          message: "Switch to Roblox within 20 seconds",
+          message: "Focusing Roblox Player",
         });
         run(Date.now());
-        await win.minimize();
       }
     } catch (error) {
       await invoke("stop_farm").catch(() => {});
@@ -206,7 +208,6 @@ function App({ boot }: { boot: Boot }) {
         status(value);
         if (!value.running) {
           run(0);
-          if (win && (await win.isMinimized())) await win.unminimize();
         }
       } catch (e) {
         await invoke("stop_farm").catch(() => {});
@@ -232,90 +233,150 @@ function App({ boot }: { boot: Boot }) {
 
     tick(0);
   }
-  const featureControl = (i: number) => {
-    const Icon = icons[i];
-    return (
-      <div key={features[i]} className="feature">
-        <Icon />
-        {features[i]}
-        <button
-          disabled={!!start}
-          aria-label={features[i]}
-          role="switch"
-          aria-checked={active.enabled[i]}
-          onClick={() => change(i)}
-        />
-      </div>
-    );
-  };
+  const Feature = icons[page - 1] ?? Pickaxe;
   const history = (
-    <section className="feed">
+    <section className="journal">
       <header>
-        <Activity /> Activity
-        {events.length > 4 && (
+        <Activity /> Session activity{" "}
+        {events.length > 5 && (
           <button className="link" onClick={() => expand(!expanded)}>
-            {expanded ? "Show less" : "View all"}
+            {expanded ? "Collapse" : "All events"}
             <ChevronRight />
           </button>
         )}
       </header>
       {events.length ? (
-        events.slice(0, expanded ? 60 : 4).map((event, i) => (
-          <div className="entry" key={i}>
-            <i />
-            {event}
-          </div>
-        ))
+        <ol>
+          {events.slice(0, expanded ? 60 : 5).map((event, i) => (
+            <li key={i}>{event}</li>
+          ))}
+        </ol>
       ) : (
-        <div className="empty">
+        <div className="quiet">
           <Radio />
-          <h4>No activity yet</h4>
-          <p>Chest alerts and zone clicks will appear here.</p>
+          <div>
+            <h4>Waiting for a session</h4>
+            <p>Teleport attempts and alerts will appear here.</p>
+          </div>
         </div>
       )}
     </section>
   );
   const stats = (
-    <section className="metrics">
+    <div className="summary">
       {[Timer, BellRing, MapPin].map((Icon, i) => (
-        <div className="metric" key={i}>
-          <b>
+        <div key={i}>
+          <span>
             <Icon />
-          </b>
-          <div>
-            <span>{["Session time", "Chest alerts", "Zone clicks"][i]}</span>
-            <h3>{[format(seconds), session.alerts, session.visits][i]}</h3>
-          </div>
+            {["Session time", "Chest alerts", "Zone clicks"][i]}
+          </span>
+          <h3>{[format(seconds), session.alerts, session.visits][i]}</h3>
         </div>
       ))}
+    </div>
+  );
+  function slider(
+    k: "glide" | "hold",
+    label: string,
+    min: number,
+    max: number,
+    step: number,
+  ) {
+    return (
+      <label className="tuning">
+        <span>
+          {label}
+          <output>{prefs[k]} ms</output>
+        </span>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={prefs[k]}
+          disabled={!!start}
+          style={{
+            background:
+              "linear-gradient(to right,var(--accent) " +
+              ((prefs[k] - min) * 100) / (max - min) +
+              "%, #323943 0)",
+          }}
+          onChange={(e) => set({ ...prefs, [k]: +e.target.value })}
+        />
+      </label>
+    );
+  }
+  const task = (
+    <div className="task">
+      <div className="snow">
+        <Snowflake />
+      </div>
+      <div>
+        <small>Christmas</small>
+        <h2>Farm Gingerbread Chests</h2>
+      </div>
+      {control}
+    </div>
+  );
+  const plan = (
+    <section className="plan">
+      <div className="map" aria-hidden="true">
+        <svg viewBox="0 0 320 126" fill="none">
+          {Array.from({ length: 14 }, (_, i) => (
+            <path
+              key={i}
+              transform={"translate(" + i * 4 + " " + i * 7 + ")"}
+              d="M-80 54Q16 -41 98 2T215 5T359 -33"
+              stroke="currentColor"
+              strokeOpacity=".18"
+            />
+          ))}
+          <path
+            d="M42 88C95 91 70 28 143 55S213 103 264 34"
+            stroke="#77f7d0"
+            strokeDasharray="4 5"
+            strokeWidth="2.4"
+          />
+          {[
+            [42, 88],
+            [143, 55],
+            [264, 34],
+          ].map(([x, y], i) => (
+            <g key={i}>
+              <circle cx={x} cy={y} r="17" fill="#57f7c3" opacity=".13" />
+              <circle
+                cx={x}
+                cy={y}
+                r="9"
+                fill="#153933"
+                stroke="#87ffdf"
+                strokeWidth="2"
+              />
+              <circle cx={x} cy={y} r="3.2" fill="#87ffdf" />
+            </g>
+          ))}
+        </svg>
+      </div>
+      <header>Teleport route</header>
+      <div className="line">
+        <Store />
+        Shop first
+      </div>
+      <div className="line">
+        <MessagesSquare />
+        {prefs.history ? "Visible and new alerts" : "New alerts only"}
+      </div>
+      <div className="line">
+        <MapPin />
+        Announced zone
+      </div>
     </section>
   );
-  const route = (
-    <section className="route">
-      <header>
-        <Route />
-        Teleport route
-      </header>
-      {[Store, MessagesSquare, MapPin].map((Icon, i) => (
-        <div key={i} className="step">
-          <b>
-            <Icon />
-          </b>
-          <div>
-            <h4>{["Start at Shop", "Read chat", "Visit the zone"][i]}</h4>
-            <p>
-              {
-                [
-                  "Scroll to the top of Teleport.",
-                  "Check visible alerts once, then watch for new ones.",
-                  "Glide to the matching row in 0.5 seconds.",
-                ][i]
-              }
-            </p>
-          </div>
-        </div>
-      ))}
-    </section>
+  const result = session.message && (
+    <div className="result" role="status">
+      <Activity />
+      {session.message}
+    </div>
   );
   const tab = (i: number) => {
     const Icon = nav[i];
@@ -334,36 +395,6 @@ function App({ boot }: { boot: Boot }) {
       </button>
     );
   };
-  const seasonal = page === 4;
-  const hero = (
-    <div className={"hero" + (seasonal ? " festive" : "")}>
-      <img className="art" alt="" src={seasonal ? chest : sky} />
-      <div className="copy">
-        <small>
-          <Snowflake /> {seasonal ? "Event farming" : "Christmas event"}
-        </small>
-        <h2>Farm Gingerbread Chests</h2>
-        <p className="status" role="status">
-          {session.message ||
-            "Keep Roblox focused with chat open. PSXC handles teleporting only."}
-        </p>
-        <div className="row">
-          {control}
-          {!seasonal && (
-            <button className="more" onClick={() => go(4)}>
-              Event details
-              <ArrowUpRight />
-            </button>
-          )}
-          {seasonal && (
-            <span className="shortcut">
-              <kbd>F8</kbd> Stop session
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
-  );
   return (
     <div className={prefs.motion ? "app" : "app still"}>
       <aside>
@@ -397,7 +428,7 @@ function App({ boot }: { boot: Boot }) {
       <main>
         <div className="title" data-tauri-drag-region="">
           <span data-tauri-drag-region="">
-            Pet Simulator X <i /> PSXC 1.1
+            Pet Simulator X <i /> PSXC 1.2
           </span>
           {win && (
             <>
@@ -432,58 +463,125 @@ function App({ boot }: { boot: Boot }) {
           )}
           {page === 0 ? (
             <>
-              {hero}
+              {task}
+              {result}
               {stats}
-              <div className="panels">
-                {route}
+              <div className="split">
                 {history}
+                <section className="compact">
+                  <header>
+                    <Settings2 />
+                    Session settings
+                  </header>
+                  <dl>
+                    <dt>Mouse glide</dt>
+                    <dd>{prefs.glide} ms</dd>
+                    <dt>Click hold</dt>
+                    <dd>{prefs.hold} ms</dd>
+                    <dt>Existing alerts</dt>
+                    <dd>{prefs.history ? "Visit once" : "Ignore"}</dd>
+                  </dl>
+                  <button className="detail" onClick={() => go(4)}>
+                    Configure Christmas
+                    <ArrowUpRight />
+                  </button>
+                </section>
+              </div>
+            </>
+          ) : page === 4 ? (
+            <>
+              {task}
+              {result}
+              <div className="split">
+                <section className="tuner">
+                  <header>
+                    <Settings2 />
+                    Movement{" "}
+                    <button
+                      className="link"
+                      disabled={!!start}
+                      onClick={() => set({ ...prefs, glide: 500, hold: 100 })}
+                    >
+                      Reset timing
+                    </button>
+                  </header>
+                  {slider("glide", "Mouse glide", 200, 900, 25)}
+                  {slider("hold", "Click hold", 60, 200, 10)}
+                  <div className="feature">
+                    <div>
+                      <h4>Visit past alerts once</h4>
+                      <p>Include zones already visible in chat.</p>
+                    </div>
+                    <button
+                      aria-label="Visit past alerts once"
+                      role="switch"
+                      aria-checked={prefs.history}
+                      disabled={!!start}
+                      onClick={() => set({ ...prefs, history: !prefs.history })}
+                    />
+                  </div>
+                </section>
+                {plan}
               </div>
             </>
           ) : page < 4 ? (
-            <section>
-              <header>
-                {active.name}
-                <button className="link" onClick={() => go(0)}>
-                  Dashboard <ChevronRight />
-                </button>
-              </header>
-              {featureControl(page - 1)}
-              <p>
-                {
-                  [
-                    "Saved preference only. Start Gingerbread Chests from Christmas.",
-                    "This preference is saved. Automatic hatching is unavailable.",
-                    "This preference is saved. Automatic claiming is unavailable.",
-                  ][page - 1]
-                }
-              </p>
-            </section>
-          ) : page === 4 ? (
             <>
-              {hero}
-              <div className="panels">
-                {route}
-                <section className="tips">
-                  <header>
-                    <CandyCane />
-                    Before you start
-                  </header>
-                  {[
-                    "Open Roblox Player and unlock the cursor.",
-                    "Keep the teleport remote and English chat visible.",
-                    "Leave Roblox in focus while PSXC moves the mouse.",
-                  ].map((t) => (
-                    <div className="tip" key={t}>
-                      <CheckCircle2 />
-                      {t}
-                    </div>
-                  ))}
-                </section>
-              </div>
-              {stats}
+              <section className="module">
+                <div className="module-title">
+                  <b>
+                    <Feature />
+                  </b>
+                  <div>
+                    <small>Profile preference</small>
+                    <h2>{features[page - 1]}</h2>
+                  </div>
+                </div>
+                <div className="feature">
+                  <div>
+                    <h4>Enable for {active.name}</h4>
+                    <p>
+                      This switch saves your preference.{" "}
+                      {
+                        [
+                          "General farming",
+                          "Automatic hatching",
+                          "Automatic claiming",
+                        ][page - 1]
+                      }{" "}
+                      is unavailable.
+                    </p>
+                  </div>
+                  <button
+                    role="switch"
+                    aria-label={features[page - 1]}
+                    aria-checked={active.enabled[page - 1]}
+                    disabled={!!start}
+                    onClick={() => change(page - 1)}
+                  />
+                </div>
+              </section>
+              <section className="library">
+                <header>Profiles</header>
+                {prefs.profiles.map((pr, i) => (
+                  <button
+                    className="prefrow"
+                    key={i}
+                    disabled={!!start}
+                    onClick={() => set({ ...prefs, selected: i })}
+                  >
+                    <Layers />
+                    {pr.name}
+                    {prefs.selected === i && <Check />}
+                    <span>{pr.enabled[page - 1] ? "Enabled" : "Off"}</span>
+                  </button>
+                ))}
+                <button className="link" onClick={() => go(5)}>
+                  Manage profiles <ArrowUpRight />
+                </button>
+              </section>
             </>
           ) : (
-            <>
+            <div className="split settings">
               <section>
                 <header>Saved profiles</header>
                 {prefs.profiles.map((p, i) => (
@@ -545,7 +643,7 @@ function App({ boot }: { boot: Boot }) {
                 </form>
               </section>
               <section>
-                <header>Preferences</header>
+                <header>Appearance</header>
                 <div className="feature">
                   Interface animations
                   <button
@@ -560,18 +658,20 @@ function App({ boot }: { boot: Boot }) {
                   on exit.
                 </p>
               </section>
-            </>
+            </div>
           )}
-          <p className="hint">
-            {!win ? (
-              "Use the Windows app to start."
-            ) : (
-              <>
-                <kbd>F8</kbd> Stop session <i /> Switching away from Roblox also
-                stops the session.
-              </>
-            )}
-          </p>
+          {(page === 0 || page === 4) && (
+            <p className="hint">
+              {!win ? (
+                "Use the Windows app to start."
+              ) : (
+                <>
+                  <kbd>F8</kbd> Stop session <i /> Start hides PSXC and focuses
+                  Roblox. Keep chat open and the cursor unlocked. Teleport only.
+                </>
+              )}
+            </p>
+          )}
         </article>
       </main>
     </div>
@@ -606,7 +706,7 @@ async function initialize() {
   const delay = (ms: number) =>
     new Promise<void>((resolve) => setTimeout(resolve, ms));
   const art = Promise.allSettled(
-    [logo, sky, chest].map((src) => {
+    [logo].map((src) => {
       const image = new Image();
       image.src = src;
       return image.decode();

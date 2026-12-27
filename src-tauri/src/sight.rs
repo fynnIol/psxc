@@ -56,7 +56,49 @@ fn orange((r, g, b): (i32, i32, i32)) -> bool {
     r > 159 && g > 61 && g < 161 && b > 29 && b < 124 && r - g > 73 && g - b > 17 && g - b < 77
 }
 pub fn remote(f: &Frame) -> Result<Pos> {
-    let mut best = 93;
+    locate(f, None)
+}
+pub fn remote_near(f: &Frame, at: Pos) -> bool {
+    if locate(f, Some(at)).is_ok() {
+        return true;
+    }
+    // A game-drawn pointer may obscure the red stick. Only at the confirmed
+    // location, compare the surrounding blue disc AND the metal body.
+    let (cx, cy) = at;
+    for rad in (15..=(f.h / 6).min(175)).step_by(2) {
+        if cx < rad || cx > rad * 3 {
+            continue;
+        }
+        let (mut disc, mut metal, mut disc_total, mut metal_total) = (0, 0, 0, 0);
+        for &(i, j, r, g, b) in ICON {
+            if i * i + j * j < 13 || (i >= 0 && j >= 0) {
+                continue;
+            }
+            let c = f.rgb(cx + i * rad / 7, cy + j * rad / 7);
+            if blue((r, g, b)) {
+                disc_total += 1;
+                if blue(c) || (c.2 > 210 && c.2 - c.0 > 75 && c.1 > 145) {
+                    disc += 1
+                }
+            } else {
+                metal_total += 1;
+                if !blue(c) && (c.0 - r).abs() + (c.1 - g).abs() + (c.2 - b).abs() < 112 {
+                    metal += 1
+                }
+            }
+        }
+        if disc_total >= 12
+            && metal_total >= 12
+            && disc * 100 >= disc_total * 72
+            && metal * 100 >= metal_total * 54
+        {
+            return true;
+        }
+    }
+    false
+}
+fn locate(f: &Frame, near: Option<Pos>) -> Result<Pos> {
+    let mut best = if near.is_some() { 124 } else { 93 };
     let mut hit = None;
     // The red joystick button seeds a scale search over the left toolbar.
     for y in (16..f.h - 16).step_by(3) {
@@ -72,11 +114,15 @@ pub fn remote(f: &Frame) -> Result<Pos> {
             while rad <= (f.h / 6).min(165) {
                 let cx = x - rad * 14 / 49;
                 let cy = y - rad * 16 / 49;
+                if near.is_some_and(|(u, v)| (cx - u).abs() > rad / 3 || (cy - v).abs() > rad / 3) {
+                    rad += (rad / 22).max(1);
+                    continue;
+                }
                 if cx > rad
                     && cx < rad * 3
                     && cy > rad
                     && cy + rad < f.h
-                    && blue(f.rgb(cx + rad * 5 / 7, cy - rad * 3 / 7))
+                    && (near.is_some() || blue(f.rgb(cx + rad * 5 / 7, cy - rad * 3 / 7)))
                 {
                     let mut score = 0;
                     for &(i, j, a, b, c) in ICON {
@@ -121,6 +167,17 @@ impl Row {
             }
         }
         diff < 58
+    }
+    pub fn still_matches(self, f: &Frame) -> bool {
+        // Hover often brightens the fill without changing the white text.
+        let mut colored = 0;
+        for i in [-3, -2, 2, 3] {
+            let (r, g, b) = f.rgb(self.x + self.width * i / 10, self.y);
+            if b > 185 && b > r + 55 && g > 110 {
+                colored += 1
+            }
+        }
+        colored >= 2
     }
     pub fn label(self, f: &Frame, ocr: &OcrEngine) -> Result<String> {
         if self.shop(f) {

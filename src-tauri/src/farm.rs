@@ -59,23 +59,45 @@ pub fn check() -> Result<()> {
     }
 }
 #[tauri::command]
-pub fn start_farm() -> Result<()> {
+pub fn start_farm(
+    window: tauri::WebviewWindow,
+    glide: u64,
+    hold: u64,
+    history: bool,
+) -> Result<()> {
+    let opts = Options {
+        glide: glide.clamp(200, 900),
+        hold: hold.clamp(60, 200),
+        history,
+    };
     if RUNNING
         .compare_exchange(false, true, SeqCst, SeqCst)
         .is_err()
     {
         return Err("Already running".into());
     }
+    let target = match Game::activate() {
+        Ok(t) => t,
+        Err(e) => {
+            RUNNING.store(false, SeqCst);
+            return Err(e);
+        }
+    };
+    if let Err(e) = window.hide() {
+        RUNNING.store(false, SeqCst);
+        return Err(e.to_string());
+    }
+    let restore = window.clone();
     // Clear any F8 press that predates this session.
     unsafe {
         GetAsyncKeyState(VK_F8 as i32);
     }
     STOP.store(false, SeqCst);
     update(|s| *s = Status::default());
-    note("Switch to Roblox within 20 seconds. F8 stops.");
+    note("Focusing Roblox Player");
     let started = thread::Builder::new()
         .name("PSXC Christmas".into())
-        .spawn(|| {
+        .spawn(move || {
             // Listen independently of potentially slow OCR calls.
             let listener = thread::spawn(|| {
                 while !STOP.load(SeqCst) {
@@ -87,7 +109,7 @@ pub fn start_farm() -> Result<()> {
             });
             let result = std::panic::catch_unwind(|| {
                 unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|e| e.to_string())?;
-                let outcome = run();
+                let outcome = run(target, opts);
                 unsafe { RoUninitialize() };
                 outcome
             });
@@ -99,8 +121,13 @@ pub fn start_farm() -> Result<()> {
                 Err(_) => "Scanner stopped unexpectedly.".into(),
             });
             RUNNING.store(false, SeqCst);
+            let _ = restore.show();
+            if Game::foreground(target).is_some() {
+                let _ = restore.set_focus();
+            }
         });
     if let Err(e) = started {
+        let _ = window.show();
         RUNNING.store(false, SeqCst);
         return Err(e.to_string());
     }
@@ -117,24 +144,94 @@ fn find_menu(g: &Game) -> Result<(Frame, Vec<Row>)> {
     }
     Err("Teleport list not recognized. Keep the full menu visible.".into())
 }
-fn travel(g: &Game, ocr: &OcrEngine, zone: &str) -> Result<()> {
+#[derive(Clone, Copy)]
+struct Options {
+    glide: u64,
+    hold: u64,
+    history: bool,
+}
+fn open_list(g: &Game, opts: Options) -> Result<Vec<Row>> {
+    for attempt in 0..2 {
+        let frame = g.capture(false)?;
+        if let Some(rows) = menu(&frame) {
+            return Ok(rows);
+        }
+        let button = sight::remote(&frame)?;
+        note(if attempt == 0 {
+            "Moving to the teleport remote"
+        } else {
+            "Retrying the remote click"
+        });
+        g.glide(button, opts.glide)?;
+        let hover = g.capture(false)?;
+        if let Some(rows) = menu(&hover) {
+            return Ok(rows);
+        }
+        if !sight::remote_near(&hover, button) {
+            return Err("Remote changed on hover. No click sent.".into());
+        }
+        g.click(button, opts.hold + attempt * 40)?;
+        note("Remote clicked. Waiting for Teleport");
+        g.wait(300)?;
+        for _ in 0..14 {
+            if let Some(rows) = menu(&g.capture(false)?) {
+                return Ok(rows);
+            }
+            g.wait(110)?;
+        }
+        // Leave the hover region before looking for the idle remote again.
+        if attempt == 0 {
+            g.glide(((button.0 * 3).min(frame.w - 1), button.1), opts.glide)?;
+        }
+    }
+    Err("Two remote clicks sent. Couldn't confirm the Teleport menu.".into())
+}
+fn choose(g: &Game, ocr: &OcrEngine, zone: &str, row: Row, opts: Options) -> Result<()> {
+    let pos = row.pos();
+    let target = key(zone);
+    g.glide(pos, opts.glide)?;
+    for attempt in 0..2 {
+        let (now, visible) = find_menu(g)?;
+        // Re-read the original crop as well as the hover-sized row.
+        let hit = visible
+            .iter()
+            .find(|b| (b.y - pos.1).abs() < b.height / 3 && (b.x - pos.0).abs() < b.width / 5);
+        let matched = if let Some(b) = hit {
+            b.label(&now, ocr)? == target
+        } else {
+            false
+        };
+        if !matched && !(row.still_matches(&now) && row.label(&now, ocr)? == target) {
+            return Err(format!("The {zone} row changed before clicking."));
+        }
+        g.click(pos, opts.hold + attempt * 40)?;
+        note(format!("Clicked {zone}"));
+        g.wait(400)?;
+        for _ in 0..12 {
+            if menu(&g.capture(false)?).is_none() {
+                if target != "shop" {
+                    update(|s| s.visits += 1)
+                }
+                g.wait(1100)?;
+                return Ok(());
+            }
+            g.wait(120)?;
+        }
+        if attempt == 0 {
+            note(format!("Checking {zone} before retrying"))
+        }
+    }
+    Err(format!(
+        "{zone} is still open. Check that this zone is unlocked."
+    ))
+}
+fn travel(g: &Game, ocr: &OcrEngine, zone: &str, opts: Options) -> Result<()> {
     let target = key(zone);
     note(format!("Opening Teleport for {zone}"));
-    let f = g.capture(false)?;
-    if menu(&f).is_none() {
-        let button = sight::remote(&f)?;
-        g.glide(button)?;
-        let fresh = sight::remote(&g.capture(false)?)?;
-        if (fresh.0 - button.0).abs() > 12 || (fresh.1 - button.1).abs() > 12 {
-            return Err("Teleport button moved.".into());
-        }
-        g.send(button, 0)?;
-        g.wait(460)?;
-    }
-    let (_, rows) = find_menu(g)?;
+    let rows = open_list(g, opts)?;
     let center = rows[rows.len() / 2];
     let scroll = (center.x + center.width / 4, center.y);
-    g.glide(scroll)?;
+    g.glide(scroll, opts.glide)?;
     note("Scrolling to Shop");
     find_menu(g)?;
     let mut top = false;
@@ -146,7 +243,7 @@ fn travel(g: &Game, ocr: &OcrEngine, zone: &str) -> Result<()> {
             if step >= 26 {
                 break;
             }
-            g.send(scroll, 12)?;
+            g.scroll(scroll, 12)?;
             g.wait(310)?
         }
         let (frame, rows) = find_menu(g)?;
@@ -161,29 +258,7 @@ fn travel(g: &Game, ocr: &OcrEngine, zone: &str) -> Result<()> {
         for row in rows {
             let label = row.label(&frame, ocr)?;
             if label == target {
-                let pos = row.pos();
-                g.glide(pos)?;
-                let (now, visible) = find_menu(g)?;
-                let hit = visible.iter().find(|b| {
-                    (b.y - pos.1).abs() < b.height / 3 && (b.x - pos.0).abs() < b.width / 5
-                });
-                if let Some(b) = hit {
-                    if b.label(&now, ocr)? == target {
-                        g.send(pos, 0)?;
-                        note(format!("Clicked {zone}"));
-                        if target != "shop" {
-                            update(|s| s.visits += 1)
-                        }
-                        g.wait(1450)?;
-                        if menu(&g.capture(false)?).is_some() {
-                            return Err(format!(
-                                "{zone} did not close the list. Check access to that zone."
-                            ));
-                        }
-                        return Ok(());
-                    }
-                }
-                return Err(format!("Stopped because the {zone} row changed."));
+                return choose(g, ocr, zone, row, opts);
             }
             signature.push_str(&label);
             signature.push('|');
@@ -197,7 +272,7 @@ fn travel(g: &Game, ocr: &OcrEngine, zone: &str) -> Result<()> {
             break;
         }
         last = signature;
-        g.send(scroll, -2)?;
+        g.scroll(scroll, -2)?;
         g.wait(275)?;
     }
     Err(format!("Could not verify {zone} in the teleport list."))
@@ -251,16 +326,19 @@ impl Watch {
         }
     }
 }
-fn run() -> Result<()> {
+fn run(target: (usize, u32), opts: Options) -> Result<()> {
     let ocr = sight::engine()?;
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(5);
     let g = loop {
         check()?;
-        if let Some(g) = Game::foreground() {
-            break g;
+        if let Some(g) = Game::foreground(target) {
+            thread::sleep(Duration::from_millis(220));
+            if Game::foreground(target) == Some(g) {
+                break g;
+            }
         }
         if Instant::now() >= until {
-            return Err("No foreground Roblox Player window found.".into());
+            return Err("Windows did not focus Roblox. Open Roblox Player and try again.".into());
         }
         thread::sleep(Duration::from_millis(45));
     };
@@ -268,8 +346,14 @@ fn run() -> Result<()> {
     let mut watch = Watch::default();
     // Preserve messages that could scroll away while navigating to Shop.
     let past = sight::messages(&g.capture(true)?, &ocr)?;
-    travel(&g, &ocr, "Shop")?;
-    watch.observe(past, true);
+    travel(&g, &ocr, "Shop", opts)?;
+    if opts.history {
+        watch.observe(past, true);
+    } else {
+        for zone in past {
+            *watch.counts.entry(key(&zone)).or_default() += 1
+        }
+    }
     let mut watching = false;
     loop {
         let zones = sight::messages(&g.capture(true)?, &ocr)?;
@@ -277,7 +361,7 @@ fn run() -> Result<()> {
         watch.observe(zones, first_visible);
         if let Some(zone) = watch.pending.pop_front() {
             watching = false;
-            travel(&g, &ocr, &zone)?;
+            travel(&g, &ocr, &zone, opts)?;
         } else {
             if !watching {
                 note("Watching visible chat for Gingerbread Chests");

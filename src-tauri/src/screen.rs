@@ -41,9 +41,8 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn foreground() -> Option<Self> {
+    fn player(hwnd: HWND) -> Option<u32> {
         unsafe {
-            let hwnd = GetForegroundWindow();
             let mut pid = 0;
             if hwnd.is_null() || GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
                 return None;
@@ -61,6 +60,46 @@ impl Game {
             }
             let exe = String::from_utf16_lossy(&path[..n as usize]).to_ascii_lowercase();
             if !exe.ends_with(r"\robloxplayerbeta.exe") {
+                return None;
+            }
+
+            Some(pid)
+        }
+    }
+    // Called from Start while the user still has PSXC in the foreground.
+    pub fn activate() -> Result<(usize, u32)> {
+        unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+            if IsWindowVisible(hwnd) == 0 || GetWindow(hwnd, GW_OWNER) != null_mut() {
+                return 1;
+            }
+            if let Some(pid) = Game::player(hwnd) {
+                let matches = &mut *(data as *mut Vec<(usize, u32)>);
+                matches.push((hwnd as usize, pid));
+            }
+            1
+        }
+        let mut players: Vec<(usize, u32)> = Vec::new();
+        unsafe {
+            EnumWindows(Some(visit), &mut players as *mut _ as LPARAM);
+            let &(id, pid) = players
+                .first()
+                .ok_or("Open Roblox Player first. PSXC couldn't find a game window.")?;
+            let hwnd = id as HWND;
+            if IsIconic(hwnd) != 0 {
+                ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+            Ok((id, pid))
+        }
+    }
+    pub fn foreground(target: (usize, u32)) -> Option<Self> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd as usize != target.0 || IsIconic(hwnd) != 0 {
+                return None;
+            }
+            let pid = Self::player(hwnd)?;
+            if pid != target.1 {
                 return None;
             }
             let mut r = RECT::default();
@@ -168,7 +207,8 @@ impl Game {
         self.guard()?;
         Ok(Frame { w, h, pixels })
     }
-    pub fn glide(&self, (x, y): Pos) -> Result<()> {
+
+    pub fn glide(&self, (x, y): Pos, ms: u64) -> Result<()> {
         self.guard()?;
         if x < 0 || x >= self.w || y < 0 || y >= self.h {
             return Err("Target outside Roblox.".into());
@@ -177,61 +217,80 @@ impl Game {
         if unsafe { GetCursorPos(&mut p) } == 0 {
             return Err("Pointer unavailable.".into());
         }
-        let start = Instant::now();
+        let dx = self.x + x - p.x;
+        let dy = self.y + y - p.y;
+        let begin = Instant::now();
+        let duration = if dx.abs() + dy.abs() < 30 {
+            ms.min(125)
+        } else {
+            ms
+        };
         loop {
             self.guard()?;
-            let t = (start.elapsed().as_secs_f64() * 2.).min(1.);
-            let u = p.x + ((self.x + x - p.x) as f64 * t).round() as i32;
-            let v = p.y + ((self.y + y - p.y) as f64 * t).round() as i32;
+            let t = (begin.elapsed().as_secs_f64() * 1000.0 / duration as f64).min(1.0);
+            let eased = t * t * (3.0 - 2.0 * t);
+            let u = p.x + (dx as f64 * eased).round() as i32;
+            let v = p.y + (dy as f64 * eased).round() as i32;
             if unsafe { SetCursorPos(u, v) } == 0 {
-                return Err("Cannot move pointer.".into());
+                return Err("Windows could not move the pointer.".into());
             }
-            if t >= 1. {
+            if t >= 1.0 {
                 break;
             }
-            sleep(Duration::from_millis(6));
+            sleep(Duration::from_millis(7));
         }
-        self.wait(45)
+        self.wait(115)
     }
-    pub fn send(&self, at: Pos, wheel: i32) -> Result<()> {
+    fn pointer(&self, at: Pos) -> Result<()> {
         self.guard()?;
         unsafe {
             let mut p = POINT::default();
             if GetCursorPos(&mut p) == 0
-                || (p.x - self.x - at.0).abs() > 4
-                || (p.y - self.y - at.1).abs() > 4
-                || GetAncestor(WindowFromPoint(p), GA_ROOT) != self.hwnd
-                || GetAsyncKeyState(VK_LBUTTON as i32) < 0
+                || (p.x - self.x - at.0).abs() > 7
+                || (p.y - self.y - at.1).abs() > 7
             {
-                return Err("Pointer moved or target was covered. Stopped.".into());
+                return Err(
+                    "Roblox moved the pointer. Turn off Shift Lock and zoom out of first person."
+                        .into(),
+                );
             }
-            let mouse = |flags, data| INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: flags,
-                        mouseData: data,
-                        ..Default::default()
-                    },
-                },
-            };
-            let inputs = if wheel == 0 {
-                vec![mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0)]
-            } else {
-                vec![mouse(MOUSEEVENTF_WHEEL, (120 * wheel) as u32)]
-            };
-            let sent = SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                size_of::<INPUT>() as i32,
-            );
-            if sent != inputs.len() as u32 {
-                if wheel == 0 && sent == 1 {
-                    SendInput(1, &inputs[1], size_of::<INPUT>() as i32);
-                }
-                return Err("Windows blocked mouse input.".into());
+            if GetAncestor(WindowFromPoint(p), GA_ROOT) != self.hwnd {
+                return Err("Another window covers the Roblox target.".into());
+            }
+            if GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+                return Err("Release the left mouse button before starting.".into());
             }
         }
         Ok(())
+    }
+    fn input(flags: u32, data: u32) -> Result<()> {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    mouseData: data,
+                    ..Default::default()
+                },
+            },
+        };
+        if unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } != 1 {
+            return Err(
+                "Windows blocked mouse input. Run both apps with the same permissions.".into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn scroll(&self, at: Pos, steps: i32) -> Result<()> {
+        self.pointer(at)?;
+        Self::input(MOUSEEVENTF_WHEEL, (steps * 120) as u32)
+    }
+    pub fn click(&self, at: Pos, hold: u64) -> Result<()> {
+        self.pointer(at)?;
+        Self::input(MOUSEEVENTF_LEFTDOWN, 0)?;
+        // Always release a successful press, including when stopped mid-click.
+        let result = self.wait(hold);
+        Self::input(MOUSEEVENTF_LEFTUP, 0).or_else(|_| Self::input(MOUSEEVENTF_LEFTUP, 0))?;
+        result
     }
 }
